@@ -46,16 +46,19 @@ canvas{display:block}
   <button id="more">Weiterspinnen</button>
 </div>
 <div id="rollbox"><canvas id="roll"></canvas></div>
+<div class="hint" id="chords"></div>
 <div class="grid">
   <label>Grundton
     <select id="key"></select></label>
   <label>Instrument
     <select id="inst"><option value="piano">Klavier</option><option value="flute">Flöte</option><option value="box">Spieluhr</option></select></label>
+  <label>Begleitung
+    <select id="acc"><option value="1">Bass + Akkorde</option><option value="0">Nur Melodie</option></select></label>
   <label>Länge
     <select id="bars"><option value="8">8 Takte</option><option value="16" selected>16 Takte</option><option value="32">32 Takte</option></select></label>
   <label><span>Tempo: <span id="bpmv"></span> BPM</span>
     <input type="range" id="bpm" min="50" max="200" value="100"></label>
-  <label style="grid-column:span 2"><span>Kreativität: <span id="tv"></span> (links = sicher, rechts = überraschend)</span>
+  <label><span>Kreativität: <span id="tv"></span></span>
     <input type="range" id="temp" min="30" max="150" value="60"></label>
 </div>
 <div class="row">
@@ -170,22 +173,70 @@ function compose(){
   busy(()=>{
     const seeds=W.seeds[W.modes[mode]][W.moods[mood]];
     toks=bestOf(()=>extend(seeds[Math.floor(Math.random()*seeds.length)],+$('bars').value-1,temp(),mode,mood));
+    CHORDS=harmonize(toks,mode);
     draw();play();
   });
 }
-function more(){if(!toks.length)return;stop();busy(()=>{const base=toks;toks=bestOf(()=>extend(base,+$('bars').value,temp(),mode,mood));draw();play();});}
+function more(){if(!toks.length)return;stop();busy(()=>{const base=toks;toks=bestOf(()=>extend(base,+$('bars').value,temp(),mode,mood));CHORDS=harmonize(toks,mode);draw();play();});}
+
+// ---------------------------------------------------------------- Begleitung (regelbasiert)
+// Je Takt wird der passendste Dreiklang der Tonart gewählt (Viterbi über übliche Akkordwechsel),
+// erster und letzter Takt Tonika, vorletzter bevorzugt Dominante/Subdominante (Kadenz).
+const SCALES=[[0,2,4,5,7,9,11],[0,2,3,5,7,8,10],[0,2,3,5,7,9,10],[0,2,4,5,7,9,10],[0,2,4,6,7,9,11]];
+function triadsOf(m){const sc=SCALES[m],o=[];for(let d=0;d<7;d++){const r=sc[d],t=sc[(d+2)%7]+(d+2>=7?12:0),f=sc[(d+4)%7]+(d+4>=7?12:0);
+  if(f-r!==7)continue;o.push({deg:d,root:r,t:t-r,minor:t-r===3});}return o;}
+function harmonize(tk,m){
+  const CH=triadsOf(m),nBars=Math.max(1,Math.round(tk.reduce((s,t)=>s+durOf(t),0)/8));
+  const wt=Array.from({length:nBars},()=>new Float32Array(12));let c=0;
+  for(const t of tk){const d=durOf(t),pc=((pitchOf(t)-60)%12+12)%12;
+    for(let u=c;u<c+d;u++){const b=Math.floor(u/8);if(b<nBars)wt[b][pc]+=(u%8===0||u%8===4)?1.5:1;}c+=d;}
+  const prior=[.15,0,.02,.08,.1,.05,0];
+  const local=(b,ch)=>{const w=wt[b];let tot=0,hit=0;for(let i=0;i<12;i++)tot+=w[i];if(!tot)return 0;
+    const set=[ch.root%12,(ch.root+ch.t)%12,(ch.root+7)%12];for(const p of set)hit+=w[p];hit+=0.3*w[set[0]];return hit/tot+prior[ch.deg];};
+  const trans=(x,y)=>{if(x.deg===y.deg)return .05;const iv=((y.deg-x.deg)%7+7)%7;return iv===3?.12:(iv===1||iv===6)?.06:(iv===2||iv===5)?.04:0;};
+  const NEG=-1e9,dp=[],bk=[];
+  for(let b=0;b<nBars;b++){dp.push(new Array(CH.length).fill(NEG));bk.push(new Array(CH.length).fill(-1));
+    CH.forEach((ch,i)=>{
+      if((b===0||b===nBars-1)&&ch.deg!==0)return;
+      const ls=local(b,ch)+(b===nBars-2&&(ch.deg===4||ch.deg===3)?.2:0);
+      if(b===0){dp[b][i]=ls;return;}
+      let best=NEG,bi=-1;CH.forEach((pc,j)=>{if(dp[b-1][j]<=NEG/2)return;const v=dp[b-1][j]+trans(pc,ch);if(v>best){best=v;bi=j;}});
+      dp[b][i]=best+ls;bk[b][i]=bi;});}
+  let i=dp[nBars-1].indexOf(Math.max(...dp[nBars-1]));const out=new Array(nBars);
+  for(let b=nBars-1;b>=0;b--){out[b]=CH[i];i=bk[b][i];}
+  return out;
+}
+let CHORDS=[];
+function accNotes(){
+  if($('acc').value==='0'||!CHORDS.length)return [];
+  const sh=shift(),out=[];
+  CHORDS.forEach((ch,b)=>{
+    const s0=b*8,rpc=(((ch.root+sh)%12)+12)%12,B=36+rpc,r=48+rpc;
+    let vc=[r,r+ch.t,r+7];if(vc[2]>64)vc=vc.map(x=>x-12);
+    const B5=B+7>47?B-5:B+7,add=(p,s,d,v)=>out.push({p,s:s0+s,d,v});
+    if(mood===0){add(B,0,8,.9);vc.forEach(p=>add(p,0,8,.35));}                         // ruhig: Bass + gehaltener Akkord
+    else if(mood===2){add(B,0,8,.8);[vc[0],vc[1],vc[2],vc[1]].forEach((p,k)=>add(p,k*2,2,.45));}   // wehmütig: gebrochener Akkord
+    else if(mood===1){add(B,0,3,.85);add(B5,4,3,.7);vc.forEach(p=>{add(p,2,2,.38);add(p,6,2,.38);});} // fröhlich: Bass-Akkord-Wechsel
+    else{[B,B5,B,B5].forEach((p,k)=>add(p,k*2,2,.8));vc.forEach(p=>{add(p,2,1,.3);add(p,6,1,.3);});}   // lebhaft
+  });
+  return out;
+}
+const chordNames=()=>CHORDS.map(ch=>KEYS[(((ch.root+shift())%12)+12)%12]+(ch.minor?'m':''));
 
 // ---------------------------------------------------------------- Piano-Roll
 const cv=$('roll'),cx=cv.getContext('2d'),PX=12,ROW=7;
 function draw(pos){
   const ns=notes(); if(!ns.length)return;
-  const lo=Math.min(...ns.map(n=>n.p))-1,hi=Math.max(...ns.map(n=>n.p))+1;
+  const ac=accNotes(),all=ns.concat(ac);
+  const lo=Math.min(...all.map(n=>n.p))-1,hi=Math.max(...all.map(n=>n.p))+1;
   const len=ns[ns.length-1].s+ns[ns.length-1].d, dpr=devicePixelRatio||1;
   const w=len*PX, h=(hi-lo+1)*ROW;
   cv.width=w*dpr;cv.height=h*dpr;cv.style.width=w+'px';cv.style.height=h+'px';
   cx.setTransform(dpr,0,0,dpr,0,0);
   cx.fillStyle='#120a26';cx.fillRect(0,0,w,h);
   cx.fillStyle='#2a1d52';for(let b=0;b<=len;b+=8)cx.fillRect(b*PX,0,b%64===0?2:1,h);
+  cx.fillStyle='rgba(38,166,154,.55)';
+  for(const n of ac)cx.fillRect(n.s*PX+1,(hi-n.p)*ROW,n.d*PX-2,ROW-1);
   for(const n of ns){
     const on=pos!==undefined&&pos>=n.s&&pos<n.s+n.d;
     cx.fillStyle=on?'#ffd54f':'#b388ff';
@@ -193,12 +244,13 @@ function draw(pos){
   }
   if(pos!==undefined){cx.fillStyle='#fff';cx.fillRect(pos*PX,0,1.5,h);
     const box=$('rollbox');if(pos*PX>box.scrollLeft+box.clientWidth*.7||pos*PX<box.scrollLeft)box.scrollLeft=pos*PX-box.clientWidth*.3;}
+  if(pos===undefined)$('chords').textContent=CHORDS.length&&$('acc').value==='1'?'Akkorde: '+chordNames().join(' · '):'';
   $('info').textContent=`${toks.length} Noten · ${Math.round(len/8)} Takte · ${KEYS[(shift()+12)%12]}-${MODE_LABEL[mode]} · ${MOODS[mood]}${lastScore!==null?` · Prüfnote ${lastScore.toFixed(2)} (beste von ${TRIES})`:''}`;
 }
 
 // ---------------------------------------------------------------- Klang
-function voice(ac,dest,t,dur,f,inst){
-  const g=ac.createGain(),o=ac.createOscillator();o.connect(g);g.connect(dest);o.frequency.value=f;
+function voice(ac,dest,t,dur,f,inst,vol=1){
+  const g=ac.createGain(),vg=ac.createGain(),o=ac.createOscillator();vg.gain.value=vol;o.connect(g);g.connect(vg);vg.connect(dest);o.frequency.value=f;
   if(inst==='piano'){
     o.setPeriodicWave(ac.createPeriodicWave(new Float32Array([0,1,.5,.3,.15,.08]),new Float32Array(6)));
     const end=t+dur;
@@ -215,9 +267,10 @@ function voice(ac,dest,t,dur,f,inst){
     g.gain.exponentialRampToValueAtTime(.0008,end);o.start(t);o.stop(end);
   }
 }
-function schedule(ac,dest,ns,t0,bpm,inst){
+function schedule(ac,dest,ns,t0,bpm,inst,acc){
   const e=30/bpm;
   for(const n of ns)voice(ac,dest,t0+n.s*e,n.d*e,440*Math.pow(2,(n.p-69)/12),inst);
+  for(const x of (acc||[]))voice(ac,dest,t0+x.s*e,x.d*e,440*Math.pow(2,(x.p-69)/12),inst,x.v*.55);
   const l=ns[ns.length-1];return (l.s+l.d)*e;
 }
 let AC=null;
@@ -227,7 +280,7 @@ function play(){
   AC=AC||new (window.AudioContext||window.webkitAudioContext)();AC.resume();
   const ns=notes(),bpm=+$('bpm').value,bus=AC.createGain(),comp=AC.createDynamicsCompressor();
   bus.connect(comp);comp.connect(AC.destination);
-  const t0=AC.currentTime+.1,secs=schedule(AC,bus,ns,t0,bpm,$('inst').value),e=30/bpm;
+  const t0=AC.currentTime+.1,secs=schedule(AC,bus,ns,t0,bpm,$('inst').value,accNotes()),e=30/bpm;
   playing={bus};$('play').textContent='■ Stopp';
   (function tick(){
     if(!playing||playing.bus!==bus)return;
@@ -243,12 +296,13 @@ function save(name,blob){const a=document.createElement('a');a.href=URL.createOb
 function vlq(n){const b=[n&127];while((n>>=7)>0)b.unshift((n&127)|128);return b;}
 function midi(){
   const prog={piano:0,flute:73,box:10}[$('inst').value],tpq=480,eighth=tpq/2,us=Math.round(60e6/+$('bpm').value);
-  const tr=[0,255,81,3,us>>16&255,us>>8&255,us&255, 0,0xC0,prog];
+  const ev=[];
+  for(const n of notes()){ev.push([n.s*eighth,1,0,n.p,90]);ev.push([(n.s+n.d)*eighth,0,0,n.p,0]);}
+  for(const x of accNotes()){ev.push([x.s*eighth,1,1,x.p,Math.round(x.v*80)]);ev.push([(x.s+x.d)*eighth,0,1,x.p,0]);}
+  ev.sort((p,q)=>p[0]-q[0]||p[1]-q[1]);                    // gleiche Zeit: erst Ende, dann Anfang
+  const tr=[0,255,81,3,us>>16&255,us>>8&255,us&255, 0,0xC0,prog, 0,0xC1,prog];
   let last=0;
-  for(const n of notes()){
-    tr.push(...vlq(n.s*eighth-last),0x90,n.p,90);
-    tr.push(...vlq(n.d*eighth),0x80,n.p,0);last=(n.s+n.d)*eighth;
-  }
+  for(const [t,on,ch,p,v] of ev){tr.push(...vlq(t-last),(on?0x90:0x80)|ch,p,v);last=t;}
   tr.push(0,255,47,0);
   const L=tr.length,hd=[77,84,104,100,0,0,0,6,0,0,0,1,tpq>>8,tpq&255,77,84,114,107,L>>24&255,L>>16&255,L>>8&255,L&255];
   save('melodie.mid',new Blob([new Uint8Array([...hd,...tr])],{type:'audio/midi'}));
@@ -257,7 +311,7 @@ async function wav(){
   if(!toks.length)return;
   const sr=44100,ns=notes(),bpm=+$('bpm').value,len=(ns[ns.length-1].s+ns[ns.length-1].d)*30/bpm+2.5;
   const oc=new OfflineAudioContext(1,Math.ceil(len*sr),sr),comp=oc.createDynamicsCompressor();comp.connect(oc.destination);
-  schedule(oc,comp,ns,.05,bpm,$('inst').value);
+  schedule(oc,comp,ns,.05,bpm,$('inst').value,accNotes());
   const d=(await oc.startRendering()).getChannelData(0),buf=new ArrayBuffer(44+d.length*2),v=new DataView(buf);
   const w=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
   w(0,'RIFF');v.setUint32(4,36+d.length*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
@@ -269,6 +323,7 @@ async function wav(){
 // ---------------------------------------------------------------- UI
 $('go').onclick=compose;$('play').onclick=play;$('more').onclick=more;$('midi').onclick=()=>toks.length&&midi();$('wav').onclick=wav;
 $('key').onchange=()=>{draw();};
+$('acc').onchange=()=>{if(playing){stop();play();}draw();};
 $('inst').onchange=()=>{if(playing){stop();play();}};
 $('bpm').oninput=()=>{$('bpmv').textContent=$('bpm').value;};
 $('temp').oninput=()=>{$('tv').textContent=temp().toFixed(2);};
