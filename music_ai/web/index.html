@@ -91,18 +91,35 @@ function forward(ctx, lb, c){            // ctx: N Tokens, lb: Gedächtnis-Token
 }
 const durOf=t=>DURS[t%DURS.length], pitchOf=t=>LOW+Math.floor(t/DURS.length);
 
+const SCALES=[[0,2,4,5,7,9,11],[0,2,3,5,7,8,10],[0,2,3,5,7,9,10],[0,2,4,5,7,9,10],[0,2,4,6,7,9,11]];
+function triadsOf(m){const sc=SCALES[m],o=[];for(let d=0;d<7;d++){const r=sc[d],t=sc[(d+2)%7]+(d+2>=7?12:0),f=sc[(d+4)%7]+(d+4>=7?12:0);
+  if(f-r!==7)continue;o.push({deg:d,root:r,t:t-r,minor:t-r===3});}return o;}
+
+// Akkordfolge zuerst, Melodie danach: auf betonten Zeiten werden Akkordtöne bevorzugt.
+const CYC=[[[0,4,5,3],[0,5,3,4],[0,3,4,0],[0,3,0,4]],[[0,5,2,6],[0,6,5,4],[0,3,6,2],[0,5,3,6]],[[0,3,0,6],[0,6,3,0],[0,3,6,0]],
+  [[0,6,3,0],[0,3,6,0],[0,3,0,6]],[[0,1,0,4],[0,1,4,0],[0,4,1,0]]];
+function makeProg(m,nBars,cyc){
+  const CH=triadsOf(m),by=d=>CH.find(c=>c.deg===d);
+  if(!cyc){const opts=CYC[m].filter(c=>c.every(by));cyc=opts[Math.floor(Math.random()*opts.length)];}
+  const pr=[];for(let b=0;b<nBars;b++)pr.push(by(cyc[b%4]));
+  pr[nBars-1]=by(0);if(nBars>2)pr[nBars-2]=by(by(4)?4:3);
+  pr.cyc=cyc;return pr;
+}
+let CUR=null;
 function sample(toks, tl, total, temp, mode, mood){
   const cum=tl.length;
   const ctx=new Array(N).fill(PAD).concat(toks).slice(-N);
   const lb=LAGS.map(L=>cum-L>=0?tl[cum-L]:PAD);
   const lg=forward(ctx,lb,[mode,mood,cum%8,Math.floor(cum/8)%8]);
   const room=total-cum,n=toks.length,pp=n?pitchOf(toks[n-1]):-1,p2=n>1?pitchOf(toks[n-2]):-2;
+  const ch=CUR&&CUR[Math.floor(cum/8)],cs=ch?[ch.root%12,(ch.root+ch.t)%12,(ch.root+7)%12]:null,strong=cum%4===0?2.4:cum%2===0?.8:0;
   const z=[];
   for(let t=0;t<V;t++){
     const d=durOf(t);
     const bad=d>room||(cum+d===total&&((pitchOf(t)-60)%12+12)%12!==0);   // Ende einhalten, auf dem Grundton enden
     let v=bad?-1e9:lg[t]/temp;
     if(!bad&&pitchOf(t)===pp)v=pp===p2?-1e9:v-0.8/temp;      // Tonwiederholungen dämpfen, nie mehr als zwei gleiche in Folge
+    if(cs&&!bad&&strong&&cs.includes(((pitchOf(t)-60)%12+12)%12))v+=strong;
     z.push(v);
   }
   const thr=[...z].sort((a,b)=>b-a)[7], mx=Math.max(...z);
@@ -115,8 +132,9 @@ function extend(toks, bars, temp, mode, mood){
   toks=toks.slice();
   const tl=[]; toks.forEach(t=>{for(let k=0;k<durOf(t);k++)tl.push(t);});
   const total=Math.ceil(tl.length/8)*8+bars*8;
+  CUR=makeProg(mode,total/8,toks.cyc);
   while(tl.length<total){const t=sample(toks,tl,total,temp,mode,mood);toks.push(t);for(let k=0;k<durOf(t);k++)tl.push(t);}
-  return toks;
+  toks.prog=CUR;toks.cyc=CUR.cyc;return toks;
 }
 
 // ---------------------------------------------------------------- Prüfer
@@ -173,57 +191,31 @@ function compose(){
   busy(()=>{
     const seeds=W.seeds[W.modes[mode]][W.moods[mood]];
     toks=bestOf(()=>extend(seeds[Math.floor(Math.random()*seeds.length)],+$('bars').value-1,temp(),mode,mood));
-    CHORDS=harmonize(toks,mode);
+    CHORDS=toks.prog;
     draw();play();
   });
 }
-function more(){if(!toks.length)return;stop();busy(()=>{const base=toks;toks=bestOf(()=>extend(base,+$('bars').value,temp(),mode,mood));CHORDS=harmonize(toks,mode);draw();play();});}
+function more(){if(!toks.length)return;stop();busy(()=>{const base=toks;toks=bestOf(()=>extend(base,+$('bars').value,temp(),mode,mood));CHORDS=toks.prog;draw();play();});}
 
 // ---------------------------------------------------------------- Begleitung (regelbasiert)
 // Je Takt wird der passendste Dreiklang der Tonart gewählt (Viterbi über übliche Akkordwechsel),
 // erster und letzter Takt Tonika, vorletzter bevorzugt Dominante/Subdominante (Kadenz).
-const SCALES=[[0,2,4,5,7,9,11],[0,2,3,5,7,8,10],[0,2,3,5,7,9,10],[0,2,4,5,7,9,10],[0,2,4,6,7,9,11]];
-function triadsOf(m){const sc=SCALES[m],o=[];for(let d=0;d<7;d++){const r=sc[d],t=sc[(d+2)%7]+(d+2>=7?12:0),f=sc[(d+4)%7]+(d+4>=7?12:0);
-  if(f-r!==7)continue;o.push({deg:d,root:r,t:t-r,minor:t-r===3});}return o;}
-function harmonize(tk,m){
-  const CH=triadsOf(m),nBars=Math.max(1,Math.round(tk.reduce((s,t)=>s+durOf(t),0)/8));
-  const wt=Array.from({length:nBars},()=>new Float32Array(12));let c=0;
-  for(const t of tk){const d=durOf(t),pc=((pitchOf(t)-60)%12+12)%12;
-    for(let u=c;u<c+d;u++){const b=Math.floor(u/8);if(b<nBars)wt[b][pc]+=(u%8===0||u%8===4)?1.5:1;}c+=d;}
-  const prior=[.15,0,.02,.08,.1,.05,0];
-  const local=(b,ch)=>{const w=wt[b];let tot=0,hit=0;for(let i=0;i<12;i++)tot+=w[i];if(!tot)return 0;
-    const set=[ch.root%12,(ch.root+ch.t)%12,(ch.root+7)%12];for(const p of set)hit+=w[p];hit+=0.3*w[set[0]];return hit/tot+prior[ch.deg];};
-  const trans=(x,y)=>{if(x.deg===y.deg)return .05;const iv=((y.deg-x.deg)%7+7)%7;return iv===3?.12:(iv===1||iv===6)?.06:(iv===2||iv===5)?.04:0;};
-  const NEG=-1e9,dp=[],bk=[];
-  for(let b=0;b<nBars;b++){dp.push(new Array(CH.length).fill(NEG));bk.push(new Array(CH.length).fill(-1));
-    CH.forEach((ch,i)=>{
-      if((b===0||b===nBars-1)&&ch.deg!==0)return;
-      const ls=local(b,ch)+(b===nBars-2&&(ch.deg===4||ch.deg===3)?.2:0);
-      if(b===0){dp[b][i]=ls;return;}
-      let best=NEG,bi=-1;CH.forEach((pc,j)=>{if(dp[b-1][j]<=NEG/2)return;const v=dp[b-1][j]+trans(pc,ch);if(v>best){best=v;bi=j;}});
-      dp[b][i]=best+ls;bk[b][i]=bi;});}
-  let i=dp[nBars-1].indexOf(Math.max(...dp[nBars-1]));const out=new Array(nBars);
-  for(let b=nBars-1;b>=0;b--){out[b]=CH[i];i=bk[b][i];}
-  return out;
-}
 let CHORDS=[];
 function accNotes(){
   if($('acc').value==='0'||!CHORDS.length)return [];
   const sh=shift(),out=[];
   CHORDS.forEach((ch,b)=>{
     const s0=b*8,rpc=(((ch.root+sh)%12)+12)%12;
-    let B=40+rpc;if(B>51)B-=12;                       // Basssaite (E2..D#3-Bereich)
-    const r=B+12,t3=r+ch.t,f5=r+7,B5=B+7;               // Griffbild darüber
-    const v=[r+12>66?r:r+12,t3+12>68?t3:t3+12,f5+12>70?f5:f5+12];   // hohe Saiten
-    const add=(p,s,d,w)=>out.push({p,s:s0+s,d,v:w});
-    if(mood===0){                                      // ruhig: langsames Pima-Arpeggio
-      add(B,0,8,.9);add(t3,2,6,.5);add(f5,3,5,.5);add(v[0],4,4,.5);add(f5,5,3,.45);add(t3,6,2,.45);
-    }else if(mood===2){                                // wehmütig: fließendes Arpeggio (Daumen + 3 Finger)
-      add(B,0,8,.9);add(r,1,3,.45);add(t3,2,3,.5);add(f5,3,3,.5);add(B5,4,4,.7);add(t3,5,3,.45);add(f5,6,2,.5);add(t3,7,1,.4);
-    }else if(mood===1){                                // fröhlich: Travis-Picking (alternierender Bass)
-      add(B,0,2,.9);add(v[1],1,1,.45);add(B5,2,2,.75);add(v[2],3,1,.45);add(B,4,2,.9);add(v[1],5,1,.45);add(B5,6,2,.75);add(v[0],7,1,.45);
-    }else{                                             // lebhaft: Travis mit Pulsbass + Synkope
-      add(B,0,1,.9);add(r,1,1,.4);add(B5,2,1,.75);add(v[1],3,1,.5);add(B,4,1,.9);add(v[2],5,1,.5);add(B5,6,1,.75);add(v[1],7,1,.5);
+    let B=40+rpc;if(B>51)B-=12;
+    const c1=B+12,c2=c1+ch.t,c3=c1+7,B5=B+7,add=(p,s,d,w)=>out.push({p,s:s0+s,d,v:w});
+    if(mood===0){                                      // ruhig: Bass, dann Akkordtöne im Viertelschlag
+      add(B,0,4,.9);add(c2,2,2,.5);add(c3,4,2,.5);add(c2,6,2,.5);
+    }else if(mood===2){                                // wehmütig: gehaltener Bass, Finger steigen auf und ab
+      add(B,0,8,.85);add(c1,1,2,.45);add(c2,3,2,.5);add(c3,5,2,.5);add(c2,7,1,.4);
+    }else if(mood===1){                                // fröhlich: Travis (Daumen wechselt Grundton/Quinte)
+      add(B,0,2,.85);add(B5,2,2,.7);add(B,4,2,.85);add(B5,6,2,.7);add(c3,3,1,.45);add(c2,7,1,.45);
+    }else{                                             // lebhaft: voller Travis
+      add(B,0,2,.85);add(c2,1,1,.4);add(B5,2,2,.7);add(c3,3,1,.45);add(B,4,2,.85);add(c2,5,1,.4);add(B5,6,2,.7);add(c3,7,1,.45);
     }
   });
   return out;
@@ -285,7 +277,7 @@ function voice(ac,dest,t,dur,f,inst,vol=1){
 function schedule(ac,dest,ns,t0,bpm,inst,acc){
   const e=30/bpm;
   for(const n of ns)voice(ac,dest,t0+n.s*e,n.d*e,440*Math.pow(2,(n.p-69)/12),inst);
-  for(const x of (acc||[]))voice(ac,dest,t0+x.s*e,x.d*e,440*Math.pow(2,(x.p-69)/12),inst,x.v*.7);
+  for(const x of (acc||[]))voice(ac,dest,t0+x.s*e,x.d*e,440*Math.pow(2,(x.p-69)/12),inst,x.v*.6);
   const l=ns[ns.length-1];return (l.s+l.d)*e;
 }
 let AC=null;
