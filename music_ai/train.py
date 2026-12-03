@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Musik-KI v2: kleines Netz in reinem NumPy (Backpropagation von Hand).
+"""Musik-KI v3: kleines Netz in reinem NumPy (Backpropagation von Hand).
 
 Das Netz sagt die nächste Note (Tonhöhe + Dauer) vorher. Eingaben:
   - die letzten N Noten,
   - die Noten, die 2/4/6/8 Takte zuvor an derselben Stelle erklangen (Gedächtnis für Motive),
   - Modus (Dur/Moll/Dorisch/Mixolydisch/Lydisch) und Stimmung (ruhig/fröhlich/wehmütig/lebhaft),
   - Position im Takt und im 8-Takte-Abschnitt (Kadenzen).
-Trainingsdaten: Perioden mit Motiv, Wiederholung, Gegenstück, Rückkehr und Schluss.
+Trainingsdaten: echte gemeinfreie Melodien (data/real_tunes.json, siehe extract.py) plus regelbasierte
+Perioden als Ergänzung für selten belegte Modus/Stimmungs-Kombinationen.
 Aufruf: python3 train.py   (danach: python3 build.py)
 """
 import base64
@@ -23,11 +24,11 @@ rng = np.random.default_rng(11)
 
 # ---------------------------------------------------------------- Vokabular
 LOW, HIGH = 48, 84
-DURS = [1, 2, 4]                    # Achtel
+DURS = [1, 2, 3, 4, 6, 8]           # Achtel (auch punktierte und ganze Noten)
 NP = HIGH - LOW + 1
 V = NP * len(DURS)
 PAD = V
-N, D, H = 32, 20, 384
+N, D, H = 32, 24, 512
 LAGS = [16, 32, 48, 64]             # Gedächtnis: 2, 4, 6, 8 Takte zurück (in Achteln)
 DC = 8                              # Embedding-Größe der Zusatzeingaben
 IN = N * D + len(LAGS) * D + 4 * DC
@@ -279,6 +280,42 @@ def generate(P, mode, mood, seed, bars, temp=0.8, topk=12):
     return toks
 
 
+def load_real():
+    """Echte Melodien -> Token, Modus und Stimmung (Stimmung aus Dichte, Tonhöhe und Sprüngen)."""
+    raw = json.load(open(os.path.join(HERE, "data", "real_tunes.json")))
+    feats = []
+    for r in raw:
+        notes = [(m, d) for m, d in r["notes"]]
+        bars = sum(d for _, d in notes) / 8
+        ps = [m for m, _ in notes]
+        leaps = np.mean([abs(a - b) > 2 for a, b in zip(ps, ps[1:])])
+        feats.append((len(notes) / bars, np.mean(ps), leaps))
+    f = np.array(feats)
+    q1, q3 = np.percentile(f[:, 0], [25, 75])
+    mid = f[(f[:, 0] > q1) & (f[:, 0] < q3)]
+    z = lambda col, x: (x - mid[:, col].mean()) / (mid[:, col].std() + 1e-9)
+    tunes, labels, srcs = [], [], []
+    for r, (dens, pitch, leaps) in zip(raw, feats):
+        if dens <= q1:
+            mood = "ruhig"
+        elif dens >= q3:
+            mood = "lebhaft"
+        else:
+            mood = "fröhlich" if z(1, pitch) + z(2, leaps) >= 0 else "wehmütig"
+        tunes.append([tok(m, d) for m, d in r["notes"]])
+        labels.append((MODE_NAMES.index(r["mode"]), MOOD_NAMES.index(mood)))
+        srcs.append(r["src"])
+    return tunes, labels, srcs
+
+
+def ngrams(tunes, n=10):
+    s = set()
+    for t in tunes:
+        for i in range(len(t) - n + 1):
+            s.add(tuple(t[i:i + n]))
+    return s
+
+
 def stats(tunes, mode):
     iv = set(MODES[mode])
     n = ins = step = pairs = rep = repn = endton = 0
@@ -314,57 +351,69 @@ def export(P, seeds, path):
         json.dump(out, fh, separators=(",", ":"))
 
 
-def demo():
-    for mode, mood in (("dur", "fröhlich"), ("moll", "wehmütig"), ("dorisch", "ruhig")):
-        t = make_tune(mode, mood, 8)
-        print(f"[{mode}/{mood}]", " ".join(f"{(untok(k)[0] - 60) % 12:d}:{untok(k)[1]}" for k in t))
-
-
 def main():
-    steps = int(sys.argv[1]) if len(sys.argv) > 1 else 16000
-    per = int(sys.argv[2]) if len(sys.argv) > 2 else 500
+    steps = int(sys.argv[1]) if len(sys.argv) > 1 else 30000
+    synth = int(sys.argv[2]) if len(sys.argv) > 2 else 80      # regelbasierte Melodien je Modus/Stimmung
+    rep = int(sys.argv[3]) if len(sys.argv) > 3 else 3         # echte Melodien so oft im Training
     t0 = time.time()
-    demo()
-    tunes, labels = [], []
+    rt, rl, rs = load_real()
+    order = rng.permutation(len(rt))
+    nva = max(60, len(rt) // 10)
+    va_i, tr_i = order[:nva], order[nva:]
+    print(f"Echte Melodien: {len(rt)} ({len(tr_i)} Training, {nva} Test, noch nie gesehen); Töne: {sum(map(len, rt))}")
+    cnt = np.zeros((len(MODES), len(MOODS)), int)
+    for (a, b) in rl:
+        cnt[a, b] += 1
+    print("Echte Melodien je Modus (Zeilen) und Stimmung (ruhig, fröhlich, wehmütig, lebhaft):")
+    for i, m in enumerate(MODE_NAMES):
+        print(f"  {m:12s}", cnt[i])
+    tunes = [rt[i] for i in tr_i] * rep
+    labels = [rl[i] for i in tr_i] * rep
     for mi, mode in enumerate(MODE_NAMES):
         for oi, mood in enumerate(MOOD_NAMES):
-            for _ in range(per):
+            for _ in range(synth):
                 tunes.append(make_tune(mode, mood))
                 labels.append((mi, oi))
-    order = rng.permutation(len(tunes))
-    tunes = [tunes[i] for i in order]
-    labels = [labels[i] for i in order]
-    ntr = int(len(tunes) * 0.92)
-    tr = build(tunes[:ntr], labels[:ntr])
-    va = build(tunes[ntr:], labels[ntr:])
+    tr = build(tunes, labels)
+    va = build([rt[i] for i in va_i], [rl[i] for i in va_i])
     P = init()
     nparams = sum(v.size for v in P.values())
-    print(f"Daten: {len(tr[0])} Trainings-, {len(va[0])} Validierungsbeispiele; Parameter: {nparams}", flush=True)
+    print(f"Daten: {len(tr[0])} Trainings-, {len(va[0])} Testbeispiele; Parameter: {nparams}", flush=True)
     train(P, tr, va, steps)
     vl, vacc = loss_acc(P, va)
-    print(f"Endergebnis val-loss {vl:.3f} val-acc {vacc:.3f}", flush=True)
+    print(f"Endergebnis auf unbekannten echten Melodien: loss {vl:.3f}, Trefferquote {vacc:.3f}", flush=True)
 
-    # Seeds: erster Takt echter Trainingsmelodien je Modus/Stimmung
+    seen = ngrams([rt[i] for i in tr_i])
     seeds = {m: {o: [] for o in MOOD_NAMES} for m in MODE_NAMES}
-    for t, (mi, oi) in zip(tunes[:2000], labels[:2000]):
-        bar, cum = [], 0
-        for k in t:
-            bar.append(k)
-            cum += untok(k)[1]
-            if cum >= 8:
-                break
+    for src_t, (mi, oi) in zip([rt[i] for i in tr_i] + tunes[-len(MODES) * len(MOODS) * synth:],
+                               [rl[i] for i in tr_i] + labels[-len(MODES) * len(MOODS) * synth:]):
         s = seeds[MODE_NAMES[mi]][MOOD_NAMES[oi]]
         if len(s) < 12:
-            s.append(bar)
+            bar, cum = [], 0
+            for k in src_t:
+                bar.append(k)
+                cum += untok(k)[1]
+                if cum >= 8:
+                    break
+            if cum == 8:
+                s.append(bar)
 
-    print("\nQualität (erzeugt | Trainingsdaten): Tonleiter, Schritte, Wiederholung nach 2 Takten, Noten/Takt, mittl. Tonhöhe, Schluss auf Grundton")
+    print("\nQualität erzeugter Melodien (16 Takte, Kreativität 0.8) | echte Melodien der Zelle:")
+    print("Tonleiter, Schritte, Wiederholung nach 2 Takten, Noten/Takt, mittl. Tonhöhe, Schluss auf Grundton, Auswendig-Anteil (10-Noten-Folgen aus dem Training)")
+    tot_copy = tot_n = 0
     for mi, mode in enumerate(MODE_NAMES):
         for oi, mood in enumerate(MOOD_NAMES):
-            gen = [generate(P, mi, oi, seeds[mode][mood][i % 12], 16) for i in range(10)]
-            ref = [make_tune(mode, mood) for _ in range(40)]
-            g, r = stats(gen, mode), stats(ref, mode)
-            print(f"{mode:12s} {mood:9s} | {g['scale']:.0%} {g['step']:.0%} {g['rep']:.0%} {g['npb']:.1f} {g['pitch']:.0f} {g['tonic']:.0%}"
-                  f" | {r['scale']:.0%} {r['step']:.0%} {r['rep']:.0%} {r['npb']:.1f} {r['pitch']:.0f} {r['tonic']:.0%}", flush=True)
+            gen = [generate(P, mi, oi, seeds[mode][mood][i % len(seeds[mode][mood])], 16) for i in range(10)]
+            ref = [rt[i] for i in tr_i if rl[i] == (mi, oi)][:40]
+            g = stats(gen, mode)
+            cp = sum(tuple(t[j:j + 10]) in seen for t in gen for j in range(len(t) - 9))
+            nn = sum(len(t) - 9 for t in gen)
+            tot_copy += cp
+            tot_n += nn
+            r = stats(ref, mode) if len(ref) >= 3 else None
+            rs_ = f"{r['scale']:.0%} {r['step']:.0%} {r['rep']:.0%} {r['npb']:.1f} {r['pitch']:.0f} {r['tonic']:.0%}" if r else f"(nur {len(ref)} echte)"
+            print(f"{mode:12s} {mood:9s} | {g['scale']:.0%} {g['step']:.0%} {g['rep']:.0%} {g['npb']:.1f} {g['pitch']:.0f} {g['tonic']:.0%} auswendig {cp / nn:.0%} | {rs_}", flush=True)
+    print(f"\nAuswendig gespielt insgesamt: {tot_copy / tot_n:.1%} aller 10-Noten-Folgen")
 
     os.makedirs(os.path.join(HERE, "build"), exist_ok=True)
     export(P, seeds, os.path.join(HERE, "build", "weights.json"))
