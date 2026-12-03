@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1a1033">
+<title>Musik-KI</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#1a1033;color:#eee;font:16px/1.4 system-ui,sans-serif;padding:14px;max-width:640px;margin:auto}
+h1{font-size:22px;margin:4px 0 2px}
+.sub{color:#a99ccf;font-size:13px;margin-bottom:12px}
+button,select{font:inherit;border-radius:12px;border:0;padding:12px;color:#fff;background:#3a2a6e}
+button:active{filter:brightness(1.3)}
+#go{width:100%;font-size:22px;font-weight:700;padding:18px;background:linear-gradient(135deg,#7c4dff,#e040a0)}
+.row{display:flex;gap:8px;margin:10px 0}
+.row>*{flex:1}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+label{display:flex;flex-direction:column;font-size:13px;color:#a99ccf;gap:4px}
+input[type=range]{width:100%}
+#rollbox{overflow-x:auto;background:#120a26;border-radius:12px;margin:10px 0}
+canvas{display:block}
+#info{font-size:13px;color:#a99ccf;margin-top:8px}
+</style>
+</head>
+<body>
+<h1>Musik-KI</h1>
+<div class="sub">Neuronales Netz mit <span id="np"></span> Parametern – läuft komplett auf diesem Gerät.</div>
+<button id="go">Komponieren</button>
+<div class="row">
+  <button id="play">▶ Abspielen</button>
+  <button id="more">Weiterspinnen</button>
+</div>
+<div id="rollbox"><canvas id="roll"></canvas></div>
+<div class="grid">
+  <label>Tonart
+    <select id="key"></select></label>
+  <label>Dur / Moll
+    <select id="mode"><option value="major">Dur (fröhlich)</option><option value="minor">Moll (ernst)</option></select></label>
+  <label>Instrument
+    <select id="inst"><option value="piano">Klavier</option><option value="flute">Flöte</option><option value="box">Spieluhr</option></select></label>
+  <label>Länge
+    <select id="bars"><option value="8">8 Takte</option><option value="16" selected>16 Takte</option><option value="32">32 Takte</option></select></label>
+  <label><span>Tempo: <span id="bpmv"></span> BPM</span>
+    <input type="range" id="bpm" min="60" max="200" value="112"></label>
+  <label><span>Kreativität: <span id="tv"></span></span>
+    <input type="range" id="temp" min="30" max="150" value="80"></label>
+</div>
+<div class="row">
+  <button id="midi">MIDI speichern</button>
+  <button id="wav">WAV speichern</button>
+</div>
+<div id="info"></div>
+
+<script>
+const W = __WEIGHTS__;
+const {N, D, H, V, PAD, LOW, DURS} = W;
+function f32(s){const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Float32Array(u.buffer);}
+const E=f32(W.E), W1=f32(W.W1), b1=f32(W.b1), W2=f32(W.W2), b2=f32(W.b2);
+document.getElementById('np').textContent=(E.length+W1.length+b1.length+W2.length+b2.length).toLocaleString('de-DE');
+
+// ---------------------------------------------------------------- Netz
+function forward(ctx){                      // ctx: N Token-IDs -> Logits (V)
+  const x=new Float32Array(N*D);
+  for(let i=0;i<N;i++){const o=ctx[i]*D;for(let k=0;k<D;k++)x[i*D+k]=E[o+k];}
+  const h=Float32Array.from(b1);
+  for(let i=0;i<N*D;i++){const xi=x[i];if(xi===0)continue;const r=i*H;for(let j=0;j<H;j++)h[j]+=xi*W1[r+j];}
+  for(let j=0;j<H;j++)h[j]=Math.tanh(h[j]);
+  const lg=Float32Array.from(b2);
+  for(let j=0;j<H;j++){const hj=h[j],r=j*V;for(let k=0;k<V;k++)lg[k]+=hj*W2[r+k];}
+  return lg;
+}
+const durOf=t=>DURS[t%DURS.length], pitchOf=t=>LOW+Math.floor(t/DURS.length);
+
+function sample(toks, cum, total, temp){
+  const ctx=new Array(N).fill(PAD).concat(toks).slice(-N);
+  const lg=forward(ctx);
+  const room=Math.min(8-cum%8, total-cum);
+  const z=[];
+  for(let t=0;t<V;t++) z.push(durOf(t)>room ? -1e9 : lg[t]/temp);
+  const thr=[...z].sort((a,b)=>b-a)[11];
+  const mx=Math.max(...z);
+  const p=z.map(v=>v<thr?0:Math.exp(v-mx));
+  let s=p.reduce((a,b)=>a+b,0), r=Math.random()*s;
+  for(let t=0;t<V;t++){r-=p[t];if(r<=0)return t;}
+  return p.findIndex(v=>v>0);
+}
+function extend(toks, bars, temp){          // hängt `bars` Takte an (Takte ganz auffüllen)
+  toks=toks.slice();
+  let cum=toks.reduce((a,t)=>a+durOf(t),0);
+  const total=Math.ceil(cum/8)*8+bars*8;
+  while(cum<total){const t=sample(toks,cum,total,temp);toks.push(t);cum+=durOf(t);}
+  return toks;
+}
+
+// ---------------------------------------------------------------- Zustand
+const $=id=>document.getElementById(id);
+const KEYS=['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+KEYS.forEach((k,i)=>{const o=document.createElement('option');o.value=i;o.textContent=k;$('key').appendChild(o);});
+let toks=[], playing=null;
+const shift=()=>{let k=+$('key').value;return k>6?k-12:k;};
+function notes(){let c=0;return toks.map(t=>{const n={p:pitchOf(t)+shift(),d:durOf(t),s:c};c+=n.d;return n;});}
+const temp=()=>+$('temp').value/100;
+function compose(){
+  stop();
+  const seeds=W.seeds[$('mode').value];
+  const seed=seeds[Math.floor(Math.random()*seeds.length)];
+  toks=extend(seed,+$('bars').value-1,temp());
+  draw();play();
+}
+function more(){stop();toks=extend(toks,+$('bars').value,temp());draw();play();}
+
+// ---------------------------------------------------------------- Piano-Roll
+const cv=$('roll'),cx=cv.getContext('2d'),PX=12,ROW=7;
+function draw(pos){
+  const ns=notes(); if(!ns.length)return;
+  const lo=Math.min(...ns.map(n=>n.p))-1,hi=Math.max(...ns.map(n=>n.p))+1;
+  const len=ns[ns.length-1].s+ns[ns.length-1].d, dpr=devicePixelRatio||1;
+  const w=len*PX, h=(hi-lo+1)*ROW;
+  cv.width=w*dpr;cv.height=h*dpr;cv.style.width=w+'px';cv.style.height=h+'px';
+  cx.setTransform(dpr,0,0,dpr,0,0);
+  cx.fillStyle='#120a26';cx.fillRect(0,0,w,h);
+  cx.fillStyle='#2a1d52';for(let b=0;b<=len;b+=8)cx.fillRect(b*PX,0,1,h);
+  for(const n of ns){
+    const on=pos!==undefined&&pos>=n.s&&pos<n.s+n.d;
+    cx.fillStyle=on?'#ffd54f':'#b388ff';
+    cx.fillRect(n.s*PX+1,(hi-n.p)*ROW,n.d*PX-2,ROW-1);
+  }
+  if(pos!==undefined){cx.fillStyle='#fff';cx.fillRect(pos*PX,0,1.5,h);
+    const box=$('rollbox');if(pos*PX>box.scrollLeft+box.clientWidth*.7||pos*PX<box.scrollLeft)box.scrollLeft=pos*PX-box.clientWidth*.3;}
+  $('info').textContent=`${toks.length} Noten · ${Math.round(len/8)} Takte · ${KEYS[(shift()+12)%12]}-${$('mode').value==='minor'?'Moll':'Dur'}`;
+}
+
+// ---------------------------------------------------------------- Klang
+function voice(ac,dest,t,dur,f,inst){
+  const g=ac.createGain(),o=ac.createOscillator();o.connect(g);g.connect(dest);o.frequency.value=f;
+  if(inst==='piano'){
+    o.setPeriodicWave(ac.createPeriodicWave(new Float32Array([0,1,.5,.3,.15,.08]),new Float32Array(6)));
+    const end=t+Math.max(dur*1.4,1.0);
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.32,t+.008);
+    g.gain.exponentialRampToValueAtTime(.0005,end);o.start(t);o.stop(end);
+  }else if(inst==='flute'){
+    o.type='triangle';const end=t+dur*.95;
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.28,t+.05);
+    g.gain.setValueAtTime(.28,Math.max(end-.05,t+.06));g.gain.linearRampToValueAtTime(0,end+.08);o.start(t);o.stop(end+.1);
+  }else{
+    o.type='sine';o.frequency.value=f*2;const end=t+1.4;
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.3,t+.003);
+    g.gain.exponentialRampToValueAtTime(.0005,end);o.start(t);o.stop(end);
+  }
+}
+function schedule(ac,dest,ns,t0,bpm,inst){
+  const e=30/bpm;
+  for(const n of ns)voice(ac,dest,t0+n.s*e,n.d*e,440*Math.pow(2,(n.p-69)/12),inst);
+  const l=ns[ns.length-1];return (l.s+l.d)*e;
+}
+let AC=null;
+function play(){
+  if(!toks.length)return;
+  if(playing){stop();return;}
+  AC=AC||new (window.AudioContext||window.webkitAudioContext)();AC.resume();
+  const ns=notes(),bpm=+$('bpm').value,bus=AC.createGain(),comp=AC.createDynamicsCompressor();
+  bus.connect(comp);comp.connect(AC.destination);
+  const t0=AC.currentTime+.1,secs=schedule(AC,bus,ns,t0,bpm,$('inst').value),e=30/bpm;
+  playing={bus};$('play').textContent='■ Stopp';
+  (function tick(){
+    if(!playing||playing.bus!==bus)return;
+    const pos=(AC.currentTime-t0)/e;
+    if(pos>secs/e+.2){stop();draw();return;}
+    draw(Math.max(pos,0));requestAnimationFrame(tick);
+  })();
+}
+function stop(){if(playing){playing.bus.gain.value=0;playing.bus.disconnect();playing=null;}$('play').textContent='▶ Abspielen';}
+
+// ---------------------------------------------------------------- Export
+function save(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
+function vlq(n){const b=[n&127];while((n>>=7)>0)b.unshift((n&127)|128);return b;}
+function midi(){
+  const prog={piano:0,flute:73,box:10}[$('inst').value],tpq=480,eighth=tpq/2,us=Math.round(60e6/+$('bpm').value);
+  const tr=[0,255,81,3,us>>16&255,us>>8&255,us&255, 0,0xC0,prog];
+  let last=0;
+  for(const n of notes()){
+    tr.push(...vlq(n.s*eighth-last),0x90,n.p,90);
+    tr.push(...vlq(n.d*eighth),0x80,n.p,0);last=(n.s+n.d)*eighth;
+  }
+  tr.push(0,255,47,0);
+  const L=tr.length,hd=[77,84,104,100,0,0,0,6,0,0,0,1,tpq>>8,tpq&255,77,84,114,107,L>>24&255,L>>16&255,L>>8&255,L&255];
+  save('melodie.mid',new Blob([new Uint8Array([...hd,...tr])],{type:'audio/midi'}));
+}
+async function wav(){
+  if(!toks.length)return;
+  const sr=44100,ns=notes(),bpm=+$('bpm').value,len=(ns[ns.length-1].s+ns[ns.length-1].d)*30/bpm+2.5;
+  const oc=new OfflineAudioContext(1,Math.ceil(len*sr),sr),comp=oc.createDynamicsCompressor();comp.connect(oc.destination);
+  schedule(oc,comp,ns,.05,bpm,$('inst').value);
+  const d=(await oc.startRendering()).getChannelData(0),buf=new ArrayBuffer(44+d.length*2),v=new DataView(buf);
+  const w=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+  w(0,'RIFF');v.setUint32(4,36+d.length*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,d.length*2,true);
+  for(let i=0;i<d.length;i++)v.setInt16(44+i*2,Math.max(-1,Math.min(1,d[i]))*32767,true);
+  save('melodie.wav',new Blob([buf],{type:'audio/wav'}));
+}
+
+// ---------------------------------------------------------------- UI
+$('go').onclick=compose;$('play').onclick=play;$('more').onclick=more;$('midi').onclick=()=>toks.length&&midi();$('wav').onclick=wav;
+$('mode').onchange=compose;
+$('key').onchange=()=>{draw();};
+$('inst').onchange=()=>{if(playing){stop();play();}};
+$('bpm').oninput=()=>{$('bpmv').textContent=$('bpm').value;};
+$('temp').oninput=()=>{$('tv').textContent=temp().toFixed(2);};
+$('bpm').oninput();$('temp').oninput();
+if(location.protocol.startsWith('http')&&'serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
