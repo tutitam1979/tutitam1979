@@ -51,9 +51,9 @@ canvas{display:block}
   <label>Grundton
     <select id="key"></select></label>
   <label>Instrument
-    <select id="inst"><option value="piano">Klavier</option><option value="flute">Flöte</option><option value="box">Spieluhr</option></select></label>
+    <select id="inst"><option value="guitar">Gitarre</option><option value="piano">Klavier</option><option value="flute">Flöte</option><option value="box">Spieluhr</option></select></label>
   <label>Begleitung
-    <select id="acc"><option value="1">Bass + Akkorde</option><option value="0">Nur Melodie</option></select></label>
+    <select id="acc"><option value="1">Fingerstyle</option><option value="0">Nur Melodie</option></select></label>
   <label>Länge
     <select id="bars"><option value="8">8 Takte</option><option value="16" selected>16 Takte</option><option value="32">32 Takte</option></select></label>
   <label><span>Tempo: <span id="bpmv"></span> BPM</span>
@@ -211,13 +211,20 @@ function accNotes(){
   if($('acc').value==='0'||!CHORDS.length)return [];
   const sh=shift(),out=[];
   CHORDS.forEach((ch,b)=>{
-    const s0=b*8,rpc=(((ch.root+sh)%12)+12)%12,B=36+rpc,r=48+rpc;
-    let vc=[r,r+ch.t,r+7];if(vc[2]>64)vc=vc.map(x=>x-12);
-    const B5=B+7>47?B-5:B+7,add=(p,s,d,v)=>out.push({p,s:s0+s,d,v});
-    if(mood===0){add(B,0,8,.9);vc.forEach(p=>add(p,0,8,.35));}                         // ruhig: Bass + gehaltener Akkord
-    else if(mood===2){add(B,0,8,.8);[vc[0],vc[1],vc[2],vc[1]].forEach((p,k)=>add(p,k*2,2,.45));}   // wehmütig: gebrochener Akkord
-    else if(mood===1){add(B,0,3,.85);add(B5,4,3,.7);vc.forEach(p=>{add(p,2,2,.38);add(p,6,2,.38);});} // fröhlich: Bass-Akkord-Wechsel
-    else{[B,B5,B,B5].forEach((p,k)=>add(p,k*2,2,.8));vc.forEach(p=>{add(p,2,1,.3);add(p,6,1,.3);});}   // lebhaft
+    const s0=b*8,rpc=(((ch.root+sh)%12)+12)%12;
+    let B=40+rpc;if(B>51)B-=12;                       // Basssaite (E2..D#3-Bereich)
+    const r=B+12,t3=r+ch.t,f5=r+7,B5=B+7;               // Griffbild darüber
+    const v=[r+12>66?r:r+12,t3+12>68?t3:t3+12,f5+12>70?f5:f5+12];   // hohe Saiten
+    const add=(p,s,d,w)=>out.push({p,s:s0+s,d,v:w});
+    if(mood===0){                                      // ruhig: langsames Pima-Arpeggio
+      add(B,0,8,.9);add(t3,2,6,.5);add(f5,3,5,.5);add(v[0],4,4,.5);add(f5,5,3,.45);add(t3,6,2,.45);
+    }else if(mood===2){                                // wehmütig: fließendes Arpeggio (Daumen + 3 Finger)
+      add(B,0,8,.9);add(r,1,3,.45);add(t3,2,3,.5);add(f5,3,3,.5);add(B5,4,4,.7);add(t3,5,3,.45);add(f5,6,2,.5);add(t3,7,1,.4);
+    }else if(mood===1){                                // fröhlich: Travis-Picking (alternierender Bass)
+      add(B,0,2,.9);add(v[1],1,1,.45);add(B5,2,2,.75);add(v[2],3,1,.45);add(B,4,2,.9);add(v[1],5,1,.45);add(B5,6,2,.75);add(v[0],7,1,.45);
+    }else{                                             // lebhaft: Travis mit Pulsbass + Synkope
+      add(B,0,1,.9);add(r,1,1,.4);add(B5,2,1,.75);add(v[1],3,1,.5);add(B,4,1,.9);add(v[2],5,1,.5);add(B5,6,1,.75);add(v[1],7,1,.5);
+    }
   });
   return out;
 }
@@ -257,6 +264,14 @@ function voice(ac,dest,t,dur,f,inst,vol=1){
     g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.3,t+.01);
     g.gain.exponentialRampToValueAtTime(.12,Math.max(end-.02,t+.03));
     g.gain.linearRampToValueAtTime(0,end+.07);o.start(t);o.stop(end+.09);
+  }else if(inst==='guitar'){
+    // gezupfte Saite: obertonreich, Tiefpass schließt sich schnell, natürliches Ausklingen
+    o.setPeriodicWave(ac.createPeriodicWave(new Float32Array([0,1,.75,.55,.38,.25,.16,.1,.06]),new Float32Array(9)));
+    const fl=ac.createBiquadFilter();fl.type='lowpass';fl.Q.value=1.2;o.disconnect();o.connect(fl);fl.connect(g);
+    const len=Math.min(Math.max(dur*1.6,.5),2.2);
+    fl.frequency.setValueAtTime(Math.min(f*9,7000),t);fl.frequency.exponentialRampToValueAtTime(Math.max(f*1.6,300),t+len*.6);
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.34,t+.004);
+    g.gain.exponentialRampToValueAtTime(.09,t+.25);g.gain.exponentialRampToValueAtTime(.001,t+len);o.start(t);o.stop(t+len+.02);
   }else if(inst==='flute'){
     o.type='triangle';const end=t+dur*.95;
     g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.28,t+.05);
@@ -270,7 +285,7 @@ function voice(ac,dest,t,dur,f,inst,vol=1){
 function schedule(ac,dest,ns,t0,bpm,inst,acc){
   const e=30/bpm;
   for(const n of ns)voice(ac,dest,t0+n.s*e,n.d*e,440*Math.pow(2,(n.p-69)/12),inst);
-  for(const x of (acc||[]))voice(ac,dest,t0+x.s*e,x.d*e,440*Math.pow(2,(x.p-69)/12),inst,x.v*.55);
+  for(const x of (acc||[]))voice(ac,dest,t0+x.s*e,x.d*e,440*Math.pow(2,(x.p-69)/12),inst,x.v*.7);
   const l=ns[ns.length-1];return (l.s+l.d)*e;
 }
 let AC=null;
@@ -295,7 +310,7 @@ function stop(){if(playing){playing.bus.gain.value=0;playing.bus.disconnect();pl
 function save(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
 function vlq(n){const b=[n&127];while((n>>=7)>0)b.unshift((n&127)|128);return b;}
 function midi(){
-  const prog={piano:0,flute:73,box:10}[$('inst').value],tpq=480,eighth=tpq/2,us=Math.round(60e6/+$('bpm').value);
+  const prog={guitar:25,piano:0,flute:73,box:10}[$('inst').value],tpq=480,eighth=tpq/2,us=Math.round(60e6/+$('bpm').value);
   const ev=[];
   for(const n of notes()){ev.push([n.s*eighth,1,0,n.p,90]);ev.push([(n.s+n.d)*eighth,0,0,n.p,0]);}
   for(const x of accNotes()){ev.push([x.s*eighth,1,1,x.p,Math.round(x.v*80)]);ev.push([(x.s+x.d)*eighth,0,1,x.p,0]);}
