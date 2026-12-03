@@ -114,6 +114,35 @@ function extend(toks, bars, temp, mode, mood){
   return toks;
 }
 
+// ---------------------------------------------------------------- Prüfer
+// Misst typische Fehler (ungelöste Sprünge, Tonumfang, Zickzack, Tonwiederholungen, ungewöhnliche Rhythmen,
+// fehlende Wiederholung, Schluss). Note 1 = fehlerfrei. Die App erzeugt mehrere Melodien und nimmt die beste.
+const VOC=new Set(W.rhy);
+function scoreTune(t){
+  const ps=t.map(pitchOf), ds=t.map(durOf), iv=[];
+  for(let i=1;i<ps.length;i++)iv.push(ps[i]-ps[i-1]);
+  let bigN=0,unrec=0,huge=0;
+  iv.forEach((x,i)=>{if(Math.abs(x)>5)bigN++;if(Math.abs(x)>9)huge++;});
+  for(let i=0;i<iv.length-1;i++)if(Math.abs(iv[i])>5&&!(iv[i]*iv[i+1]<0&&Math.abs(iv[i+1])<=4))unrec++;
+  unrec/=Math.max(1,bigN);huge/=iv.length;
+  const rng=Math.max(...ps)-Math.min(...ps);
+  let run=1,best=1;for(let i=1;i<ps.length;i++){run=ps[i]===ps[i-1]?run+1:1;best=Math.max(best,run);}
+  let zig=0,zbest=0;for(let i=1;i<iv.length;i++){zig=iv[i-1]*iv[i]<0?zig+1:0;zbest=Math.max(zbest,zig);}
+  const endOk=Math.abs(ps[ps.length-1]-ps[ps.length-2])<=2&&(((ps[ps.length-1]-60)%12)+12)%12===0;
+  const vari=new Set(ps.map(p=>p%12)).size;
+  const tl=[];t.forEach(k=>{for(let j=0;j<durOf(k);j++)tl.push(k);});
+  let cum=0,m=0,n=0;
+  t.forEach((k,i)=>{if(cum>=16){n++;if(pitchOf(tl[cum-16])===ps[i])m++;}cum+=ds[i];});
+  const rep=m/Math.max(n,1);
+  let bars=0,okb=0,cur=[];cum=0;
+  for(const d of ds){cur.push(d);cum+=d;if(cum%8===0){bars++;if(VOC.has(cur.join(',')))okb++;cur=[];}}
+  const rhy=okb/Math.max(bars,1);
+  return 1-(0.25*unrec+3*huge+0.05*Math.max(0,rng-14)+0.1*Math.max(0,best-3)+0.05*Math.max(0,zbest-6)
+    +0.3*(1-rhy)+(endOk?0:0.2)+(vari<5?0.1:0)+0.15*Math.max(0,0.2-rep)/0.2);
+}
+const TRIES=8; let lastScore=null;
+function bestOf(gen){let b=null,bs=-9;for(let i=0;i<TRIES;i++){const t=gen();const s=scoreTune(t);if(s>bs){bs=s;b=t;}}lastScore=bs;return b;}
+
 // ---------------------------------------------------------------- Zustand
 const $=id=>document.getElementById(id);
 const MODE_LABEL=['Dur','Moll','Dorisch','Mixolydisch','Lydisch'];
@@ -133,14 +162,16 @@ KEYS.forEach((k,i)=>{const o=document.createElement('option');o.value=i;o.textCo
 const shift=()=>{const k=+$('key').value;return k>6?k-12:k;};
 function notes(){let c=0;return toks.map(t=>{const n={p:pitchOf(t)+shift(),d:durOf(t),s:c};c+=n.d;return n;});}
 const temp=()=>+$('temp').value/100;
+function busy(f){const b=$('go');b.textContent='Komponiere …';setTimeout(()=>{try{f();}finally{b.textContent='Komponieren';}},20);}
 function compose(){
   stop();
-  const seeds=W.seeds[W.modes[mode]][W.moods[mood]];
-  const seed=seeds[Math.floor(Math.random()*seeds.length)];
-  toks=extend(seed,+$('bars').value-1,temp(),mode,mood);
-  draw();play();
+  busy(()=>{
+    const seeds=W.seeds[W.modes[mode]][W.moods[mood]];
+    toks=bestOf(()=>extend(seeds[Math.floor(Math.random()*seeds.length)],+$('bars').value-1,temp(),mode,mood));
+    draw();play();
+  });
 }
-function more(){if(!toks.length)return;stop();toks=extend(toks,+$('bars').value,temp(),mode,mood);draw();play();}
+function more(){if(!toks.length)return;stop();busy(()=>{const base=toks;toks=bestOf(()=>extend(base,+$('bars').value,temp(),mode,mood));draw();play();});}
 
 // ---------------------------------------------------------------- Piano-Roll
 const cv=$('roll'),cx=cv.getContext('2d'),PX=12,ROW=7;
@@ -160,7 +191,7 @@ function draw(pos){
   }
   if(pos!==undefined){cx.fillStyle='#fff';cx.fillRect(pos*PX,0,1.5,h);
     const box=$('rollbox');if(pos*PX>box.scrollLeft+box.clientWidth*.7||pos*PX<box.scrollLeft)box.scrollLeft=pos*PX-box.clientWidth*.3;}
-  $('info').textContent=`${toks.length} Noten · ${Math.round(len/8)} Takte · ${KEYS[(shift()+12)%12]}-${MODE_LABEL[mode]} · ${MOODS[mood]}`;
+  $('info').textContent=`${toks.length} Noten · ${Math.round(len/8)} Takte · ${KEYS[(shift()+12)%12]}-${MODE_LABEL[mode]} · ${MOODS[mood]}${lastScore!==null?` · Prüfnote ${lastScore.toFixed(2)} (beste von ${TRIES})`:''}`;
 }
 
 // ---------------------------------------------------------------- Klang

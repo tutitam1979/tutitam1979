@@ -8,7 +8,19 @@ OUT = os.path.join(HERE, "web")
 os.makedirs(OUT, exist_ok=True)
 
 tpl = open(os.path.join(HERE, "app_template.html"), encoding="utf-8").read()
-weights = open(os.path.join(HERE, "build", "weights.json")).read()
+import collections
+_real = json.load(open(os.path.join(HERE, "data", "real_tunes.json")))
+_cnt = collections.Counter()
+for _t in _real:
+    _cur, _cum = [], 0
+    for _m, _d in _t["notes"]:
+        _cur.append(_d); _cum += _d
+        if _cum % 8 == 0:
+            _cnt[",".join(map(str, _cur))] += 1
+            _cur = []
+_w = json.load(open(os.path.join(HERE, "build", "weights.json")))
+_w["rhy"] = sorted(k for k, v in _cnt.items() if v >= 5)
+weights = json.dumps(_w, separators=(",", ":"))
 open(os.path.join(OUT, "index.html"), "w", encoding="utf-8").write(tpl.replace("__WEIGHTS__", weights))
 
 json.dump({
