@@ -75,7 +75,7 @@ def melody_events(part, k):
 
 
 def tile(ev, start):
-    """Zeit lückenlos mit Noten füllen ab Taktbeginn `start`; nur ganze Takte; Noten an Taktgrenzen teilen."""
+    """Zeit lückenlos mit Noten füllen ab Taktbeginn `start`; nur ganze Takte (Noten bleiben über Taktgrenzen ganz)."""
     ev = [[s - start, e - start, m] for s, e, m in ev if e - start > 0]
     ev = [[max(s, 0), e, m] for s, e, m in ev]
     for i in range(len(ev) - 1):
@@ -91,12 +91,9 @@ def tile(ev, start):
     notes = []
     for s, e, m in ev:
         e = min(e, total)
-        while s < e:
-            b = (s // 8 + 1) * 8
-            seg = min(e, b) - s
-            for d in split_dur(seg):
+        if e > s:                                # Noten dürfen über Taktgrenzen reichen (Synkopen, Haltebögen)
+            for d in split_dur(e - s):
                 notes.append((m, d))
-            s += seg
     return notes
 
 

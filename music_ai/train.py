@@ -275,7 +275,7 @@ def generate(P, mode, mood, seed, bars, temp=0.8, topk=12):
         lb = np.array([[tl[cum - L] if cum - L >= 0 else PAD for L in LAGS]], np.int16)
         c = np.array([[mode, mood, cum % 8, (cum // 8) % 8]], np.int8)
         lg = forward(P, ctx, lb, c)[2][0] / temp
-        room = min(8 - cum % 8, total - cum)
+        room = total - cum                       # Noten dürfen über Taktgrenzen reichen, nur das Ende ist fest
         for t in range(V):
             p_, d_ = untok(t)
             if d_ > room or (cum + d_ == total and (p_ - 60) % 12 != 0):
