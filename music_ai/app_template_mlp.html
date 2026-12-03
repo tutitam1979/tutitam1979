@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1a1033">
+<title>Musik-KI</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#1a1033;color:#eee;font:16px/1.4 system-ui,sans-serif;padding:14px;max-width:640px;margin:auto}
+h1{font-size:22px;margin:4px 0 2px}
+.sub{color:#a99ccf;font-size:13px;margin-bottom:12px}
+button,select{font:inherit;border-radius:12px;border:0;padding:12px;color:#fff;background:#3a2a6e}
+button:active{filter:brightness(1.3)}
+#go{width:100%;font-size:22px;font-weight:700;padding:18px;background:linear-gradient(135deg,#7c4dff,#e040a0)}
+.row{display:flex;gap:8px;margin:10px 0}
+.row>*{flex:1}
+h2{font-size:13px;font-weight:600;color:#a99ccf;margin:14px 0 6px;text-transform:uppercase;letter-spacing:.06em}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips button{padding:10px 14px;border-radius:20px;background:#2a1d52}
+.chips button.on{background:#7c4dff;font-weight:700}
+.hint{font-size:12px;color:#8b7fb5;margin-top:6px;min-height:17px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+label{display:flex;flex-direction:column;font-size:13px;color:#a99ccf;gap:4px}
+input[type=range]{width:100%}
+#rollbox{overflow-x:auto;background:#120a26;border-radius:12px;margin:10px 0}
+canvas{display:block}
+#info{font-size:13px;color:#a99ccf;margin-top:8px}
+</style>
+</head>
+<body>
+<h1>Musik-KI</h1>
+<div class="sub">Neuronales Netz mit <span id="np"></span> Parametern – läuft komplett auf diesem Gerät.</div>
+
+<h2>Stimmung</h2>
+<div class="chips" id="moods"></div>
+<h2>Tonart-Charakter</h2>
+<div class="chips" id="modes"></div>
+<div class="hint" id="hint"></div>
+
+<div class="row" style="margin-top:14px"><button id="go" style="flex:1">Komponieren</button></div>
+<div class="row">
+  <button id="play">▶ Abspielen</button>
+  <button id="more">Weiterspinnen</button>
+</div>
+<div id="rollbox"><canvas id="roll"></canvas></div>
+<div class="grid">
+  <label>Grundton
+    <select id="key"></select></label>
+  <label>Instrument
+    <select id="inst"><option value="piano">Klavier</option><option value="flute">Flöte</option><option value="box">Spieluhr</option></select></label>
+  <label>Länge
+    <select id="bars"><option value="8">8 Takte</option><option value="16" selected>16 Takte</option><option value="32">32 Takte</option></select></label>
+  <label><span>Tempo: <span id="bpmv"></span> BPM</span>
+    <input type="range" id="bpm" min="50" max="200" value="100"></label>
+  <label style="grid-column:span 2"><span>Kreativität: <span id="tv"></span> (links = sicher, rechts = überraschend)</span>
+    <input type="range" id="temp" min="30" max="150" value="60"></label>
+</div>
+<div class="row">
+  <button id="midi">MIDI speichern</button>
+  <button id="wav">WAV speichern</button>
+</div>
+<div id="info"></div>
+
+<script>
+const W = __WEIGHTS__;
+const {N, D, H, V, PAD, LOW, DURS, LAGS, DC} = W;
+const IN = N*D + LAGS.length*D + 4*DC;
+function f32(s){const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Float32Array(u.buffer);}
+const P={}; for(const k of ['E','Em','Eo','Ep','Eb','W1','b1','W2','b2'])P[k]=f32(W[k]);
+document.getElementById('np').textContent=Object.values(P).reduce((a,x)=>a+x.length,0).toLocaleString('de-DE');
+
+// ---------------------------------------------------------------- Netz
+function forward(ctx, lb, c){            // ctx: N Tokens, lb: Gedächtnis-Tokens, c: [modus, stimmung, pos, takt8]
+  const x=new Float32Array(IN); let o=0;
+  const put=(T,id,n)=>{for(let k=0;k<n;k++)x[o+k]=T[id*n+k];o+=n;};
+  for(let i=0;i<N;i++)put(P.E,ctx[i],D);
+  for(let i=0;i<LAGS.length;i++)put(P.E,lb[i],D);
+  put(P.Em,c[0],DC);put(P.Eo,c[1],DC);put(P.Ep,c[2],DC);put(P.Eb,c[3],DC);
+  const h=Float32Array.from(P.b1);
+  for(let i=0;i<IN;i++){const xi=x[i];if(xi===0)continue;const r=i*H;for(let j=0;j<H;j++)h[j]+=xi*P.W1[r+j];}
+  for(let j=0;j<H;j++)h[j]=Math.tanh(h[j]);
+  const lg=Float32Array.from(P.b2);
+  for(let j=0;j<H;j++){const hj=h[j],r=j*V;for(let k=0;k<V;k++)lg[k]+=hj*P.W2[r+k];}
+  return lg;
+}
+const durOf=t=>DURS[t%DURS.length], pitchOf=t=>LOW+Math.floor(t/DURS.length);
+
+function sample(toks, tl, total, temp, mode, mood){
+  const cum=tl.length;
+  const ctx=new Array(N).fill(PAD).concat(toks).slice(-N);
+  const lb=LAGS.map(L=>cum-L>=0?tl[cum-L]:PAD);
+  const lg=forward(ctx,lb,[mode,mood,cum%8,Math.floor(cum/8)%8]);
+  const room=Math.min(8-cum%8,total-cum);
+  const z=[];
+  for(let t=0;t<V;t++){
+    const d=durOf(t);
+    const bad=d>room||(cum+d===total&&((pitchOf(t)-60)%12+12)%12!==0);   // Takt einhalten, auf dem Grundton enden
+    z.push(bad?-1e9:lg[t]/temp);
+  }
+  const thr=[...z].sort((a,b)=>b-a)[7], mx=Math.max(...z);
+  const p=z.map(v=>v<thr?0:Math.exp(v-mx));
+  let r=Math.random()*p.reduce((a,b)=>a+b,0);
+  for(let t=0;t<V;t++){r-=p[t];if(r<=0)return t;}
+  return p.findIndex(v=>v>0);
+}
+function extend(toks, bars, temp, mode, mood){
+  toks=toks.slice();
+  const tl=[]; toks.forEach(t=>{for(let k=0;k<durOf(t);k++)tl.push(t);});
+  const total=Math.ceil(tl.length/8)*8+bars*8;
+  while(tl.length<total){const t=sample(toks,tl,total,temp,mode,mood);toks.push(t);for(let k=0;k<durOf(t);k++)tl.push(t);}
+  return toks;
+}
+
+// ---------------------------------------------------------------- Prüfer
+// Misst typische Fehler (ungelöste Sprünge, Tonumfang, Zickzack, Tonwiederholungen, ungewöhnliche Rhythmen,
+// fehlende Wiederholung, Schluss). Note 1 = fehlerfrei. Die App erzeugt mehrere Melodien und nimmt die beste.
+const VOC=new Set(W.rhy);
+function scoreTune(t){
+  const ps=t.map(pitchOf), ds=t.map(durOf), iv=[];
+  for(let i=1;i<ps.length;i++)iv.push(ps[i]-ps[i-1]);
+  let bigN=0,unrec=0,huge=0;
+  iv.forEach((x,i)=>{if(Math.abs(x)>5)bigN++;if(Math.abs(x)>9)huge++;});
+  for(let i=0;i<iv.length-1;i++)if(Math.abs(iv[i])>5&&!(iv[i]*iv[i+1]<0&&Math.abs(iv[i+1])<=4))unrec++;
+  unrec/=Math.max(1,bigN);huge/=iv.length;
+  const rng=Math.max(...ps)-Math.min(...ps);
+  let run=1,best=1;for(let i=1;i<ps.length;i++){run=ps[i]===ps[i-1]?run+1:1;best=Math.max(best,run);}
+  let zig=0,zbest=0;for(let i=1;i<iv.length;i++){zig=iv[i-1]*iv[i]<0?zig+1:0;zbest=Math.max(zbest,zig);}
+  const endOk=Math.abs(ps[ps.length-1]-ps[ps.length-2])<=2&&(((ps[ps.length-1]-60)%12)+12)%12===0;
+  const vari=new Set(ps.map(p=>p%12)).size;
+  const tl=[];t.forEach(k=>{for(let j=0;j<durOf(k);j++)tl.push(k);});
+  let cum=0,m=0,n=0;
+  t.forEach((k,i)=>{if(cum>=16){n++;if(pitchOf(tl[cum-16])===ps[i])m++;}cum+=ds[i];});
+  const rep=m/Math.max(n,1);
+  let bars=0,okb=0,cur=[];cum=0;
+  for(const d of ds){cur.push(d);cum+=d;if(cum%8===0){bars++;if(VOC.has(cur.join(',')))okb++;cur=[];}}
+  const rhy=okb/Math.max(bars,1);
+  return 1-(0.25*unrec+3*huge+0.05*Math.max(0,rng-14)+0.1*Math.max(0,best-3)+0.05*Math.max(0,zbest-6)
+    +0.3*(1-rhy)+(endOk?0:0.2)+(vari<5?0.1:0)+0.15*Math.max(0,0.2-rep)/0.2);
+}
+const TRIES=8; let lastScore=null;
+function bestOf(gen){let b=null,bs=-9;for(let i=0;i<TRIES;i++){const t=gen();const s=scoreTune(t);if(s>bs){bs=s;b=t;}}lastScore=bs;return b;}
+
+// ---------------------------------------------------------------- Zustand
+const $=id=>document.getElementById(id);
+const MODE_LABEL=['Dur','Moll','Dorisch','Mixolydisch','Lydisch'];
+const MODE_HINT=['Hell und klar.','Dunkel und ernst.','Moll mit hellerer Sexte – wehmütig, aber offen.','Dur mit tiefer Septime – locker, wie Folk und Rock.','Dur mit erhöhter Quarte – schwebend, verträumt.'];
+const MOODS=['ruhig','fröhlich','wehmütig','lebhaft'], TEMPO=[66,88,72,104];
+let mode=0, mood=1, toks=[], playing=null;
+function chips(id,labels,get,set){
+  const box=$(id);labels.forEach((l,i)=>{const b=document.createElement('button');b.textContent=l;
+    b.onclick=()=>{set(i);refresh();compose();};box.appendChild(b);});
+  return ()=>[...box.children].forEach((b,i)=>b.classList.toggle('on',get()===i));
+}
+const upMoods=chips('moods',MOODS.map(m=>m[0].toUpperCase()+m.slice(1)),()=>mood,i=>{mood=i;$('bpm').value=TEMPO[i];$('bpm').oninput();});
+const upModes=chips('modes',MODE_LABEL,()=>mode,i=>{mode=i;});
+function refresh(){upMoods();upModes();$('hint').textContent=MODE_LABEL[mode]+': '+MODE_HINT[mode];}
+const KEYS=['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+KEYS.forEach((k,i)=>{const o=document.createElement('option');o.value=i;o.textContent=k;$('key').appendChild(o);});
+const shift=()=>{const k=+$('key').value;return k>6?k-12:k;};
+function notes(){let c=0;return toks.map(t=>{const n={p:pitchOf(t)+shift(),d:durOf(t),s:c};c+=n.d;return n;});}
+const temp=()=>+$('temp').value/100;
+function busy(f){const b=$('go');b.textContent='Komponiere …';setTimeout(()=>{try{f();}finally{b.textContent='Komponieren';}},20);}
+function compose(){
+  stop();
+  busy(()=>{
+    const seeds=W.seeds[W.modes[mode]][W.moods[mood]];
+    toks=bestOf(()=>extend(seeds[Math.floor(Math.random()*seeds.length)],+$('bars').value-1,temp(),mode,mood));
+    draw();play();
+  });
+}
+function more(){if(!toks.length)return;stop();busy(()=>{const base=toks;toks=bestOf(()=>extend(base,+$('bars').value,temp(),mode,mood));draw();play();});}
+
+// ---------------------------------------------------------------- Piano-Roll
+const cv=$('roll'),cx=cv.getContext('2d'),PX=12,ROW=7;
+function draw(pos){
+  const ns=notes(); if(!ns.length)return;
+  const lo=Math.min(...ns.map(n=>n.p))-1,hi=Math.max(...ns.map(n=>n.p))+1;
+  const len=ns[ns.length-1].s+ns[ns.length-1].d, dpr=devicePixelRatio||1;
+  const w=len*PX, h=(hi-lo+1)*ROW;
+  cv.width=w*dpr;cv.height=h*dpr;cv.style.width=w+'px';cv.style.height=h+'px';
+  cx.setTransform(dpr,0,0,dpr,0,0);
+  cx.fillStyle='#120a26';cx.fillRect(0,0,w,h);
+  cx.fillStyle='#2a1d52';for(let b=0;b<=len;b+=8)cx.fillRect(b*PX,0,b%64===0?2:1,h);
+  for(const n of ns){
+    const on=pos!==undefined&&pos>=n.s&&pos<n.s+n.d;
+    cx.fillStyle=on?'#ffd54f':'#b388ff';
+    cx.fillRect(n.s*PX+1,(hi-n.p)*ROW,n.d*PX-2,ROW-1);
+  }
+  if(pos!==undefined){cx.fillStyle='#fff';cx.fillRect(pos*PX,0,1.5,h);
+    const box=$('rollbox');if(pos*PX>box.scrollLeft+box.clientWidth*.7||pos*PX<box.scrollLeft)box.scrollLeft=pos*PX-box.clientWidth*.3;}
+  $('info').textContent=`${toks.length} Noten · ${Math.round(len/8)} Takte · ${KEYS[(shift()+12)%12]}-${MODE_LABEL[mode]} · ${MOODS[mood]}${lastScore!==null?` · Prüfnote ${lastScore.toFixed(2)} (beste von ${TRIES})`:''}`;
+}
+
+// ---------------------------------------------------------------- Klang
+function voice(ac,dest,t,dur,f,inst){
+  const g=ac.createGain(),o=ac.createOscillator();o.connect(g);g.connect(dest);o.frequency.value=f;
+  if(inst==='piano'){
+    o.setPeriodicWave(ac.createPeriodicWave(new Float32Array([0,1,.5,.3,.15,.08]),new Float32Array(6)));
+    const end=t+dur;
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.3,t+.01);
+    g.gain.exponentialRampToValueAtTime(.12,Math.max(end-.02,t+.03));
+    g.gain.linearRampToValueAtTime(0,end+.07);o.start(t);o.stop(end+.09);
+  }else if(inst==='flute'){
+    o.type='triangle';const end=t+dur*.95;
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.28,t+.05);
+    g.gain.setValueAtTime(.28,Math.max(end-.05,t+.06));g.gain.linearRampToValueAtTime(0,end+.08);o.start(t);o.stop(end+.1);
+  }else{
+    o.type='sine';o.frequency.value=f*2;const end=t+Math.min(Math.max(dur*1.1,.3),1.0);
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.3,t+.004);
+    g.gain.exponentialRampToValueAtTime(.0008,end);o.start(t);o.stop(end);
+  }
+}
+function schedule(ac,dest,ns,t0,bpm,inst){
+  const e=30/bpm;
+  for(const n of ns)voice(ac,dest,t0+n.s*e,n.d*e,440*Math.pow(2,(n.p-69)/12),inst);
+  const l=ns[ns.length-1];return (l.s+l.d)*e;
+}
+let AC=null;
+function play(){
+  if(!toks.length)return;
+  if(playing){stop();return;}
+  AC=AC||new (window.AudioContext||window.webkitAudioContext)();AC.resume();
+  const ns=notes(),bpm=+$('bpm').value,bus=AC.createGain(),comp=AC.createDynamicsCompressor();
+  bus.connect(comp);comp.connect(AC.destination);
+  const t0=AC.currentTime+.1,secs=schedule(AC,bus,ns,t0,bpm,$('inst').value),e=30/bpm;
+  playing={bus};$('play').textContent='■ Stopp';
+  (function tick(){
+    if(!playing||playing.bus!==bus)return;
+    const pos=(AC.currentTime-t0)/e;
+    if(pos>secs/e+.2){stop();draw();return;}
+    draw(Math.max(pos,0));requestAnimationFrame(tick);
+  })();
+}
+function stop(){if(playing){playing.bus.gain.value=0;playing.bus.disconnect();playing=null;}$('play').textContent='▶ Abspielen';}
+
+// ---------------------------------------------------------------- Export
+function save(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
+function vlq(n){const b=[n&127];while((n>>=7)>0)b.unshift((n&127)|128);return b;}
+function midi(){
+  const prog={piano:0,flute:73,box:10}[$('inst').value],tpq=480,eighth=tpq/2,us=Math.round(60e6/+$('bpm').value);
+  const tr=[0,255,81,3,us>>16&255,us>>8&255,us&255, 0,0xC0,prog];
+  let last=0;
+  for(const n of notes()){
+    tr.push(...vlq(n.s*eighth-last),0x90,n.p,90);
+    tr.push(...vlq(n.d*eighth),0x80,n.p,0);last=(n.s+n.d)*eighth;
+  }
+  tr.push(0,255,47,0);
+  const L=tr.length,hd=[77,84,104,100,0,0,0,6,0,0,0,1,tpq>>8,tpq&255,77,84,114,107,L>>24&255,L>>16&255,L>>8&255,L&255];
+  save('melodie.mid',new Blob([new Uint8Array([...hd,...tr])],{type:'audio/midi'}));
+}
+async function wav(){
+  if(!toks.length)return;
+  const sr=44100,ns=notes(),bpm=+$('bpm').value,len=(ns[ns.length-1].s+ns[ns.length-1].d)*30/bpm+2.5;
+  const oc=new OfflineAudioContext(1,Math.ceil(len*sr),sr),comp=oc.createDynamicsCompressor();comp.connect(oc.destination);
+  schedule(oc,comp,ns,.05,bpm,$('inst').value);
+  const d=(await oc.startRendering()).getChannelData(0),buf=new ArrayBuffer(44+d.length*2),v=new DataView(buf);
+  const w=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+  w(0,'RIFF');v.setUint32(4,36+d.length*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,d.length*2,true);
+  for(let i=0;i<d.length;i++)v.setInt16(44+i*2,Math.max(-1,Math.min(1,d[i]))*32767,true);
+  save('melodie.wav',new Blob([buf],{type:'audio/wav'}));
+}
+
+// ---------------------------------------------------------------- UI
+$('go').onclick=compose;$('play').onclick=play;$('more').onclick=more;$('midi').onclick=()=>toks.length&&midi();$('wav').onclick=wav;
+$('key').onchange=()=>{draw();};
+$('inst').onchange=()=>{if(playing){stop();play();}};
+$('bpm').oninput=()=>{$('bpmv').textContent=$('bpm').value;};
+$('temp').oninput=()=>{$('tv').textContent=temp().toFixed(2);};
+$('bpm').value=TEMPO[mood];$('bpm').oninput();$('temp').oninput();refresh();
+if(location.protocol.startsWith('http')&&'serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>

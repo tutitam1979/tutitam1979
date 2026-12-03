@@ -18,7 +18,7 @@ for _t in _real:
         if _cum % 8 == 0:
             _cnt[",".join(map(str, _cur))] += 1
             _cur = []
-_w = json.load(open(os.path.join(HERE, "build", "weights.json")))
+_w = json.load(open(os.path.join(HERE, "build", "weights_tf.json")))
 _w["rhy"] = sorted(k for k, v in _cnt.items() if v >= 5)
 weights = json.dumps(_w, separators=(",", ":"))
 open(os.path.join(OUT, "index.html"), "w", encoding="utf-8").write(tpl.replace("__WEIGHTS__", weights))
