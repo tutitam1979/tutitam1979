@@ -66,38 +66,58 @@ canvas{display:block}
 
 <script>
 const W = __WEIGHTS__;
-const {N, D, H, V, PAD, LOW, DURS, LAGS, DC} = W;
-const IN = N*D + LAGS.length*D + 4*DC;
+const {V, PAD, LOW, DURS, d:DM, H:NH, NL, FF, L:WIN, MAXLAG} = W, DHD=DM/NH;
 function f32(s){const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Float32Array(u.buffer);}
-const P={}; for(const k of ['E','Em','Eo','Ep','Eb','W1','b1','W2','b2'])P[k]=f32(W[k]);
-document.getElementById('np').textContent=Object.values(P).reduce((a,x)=>a+x.length,0).toLocaleString('de-DE');
+const G={};for(const k of ['E','Em','Eo','Ep','Eb','lnf_g','lnf_b','bout'])G[k]=f32(W[k]);
+const LY=[];for(let i=0;i<NL;i++){const l={};for(const k of ['ln1_g','ln1_b','Wq','Wk','Wv','Wo','lag','ln2_g','ln2_b','W1','b1','W2','b2'])l[k]=f32(W['l'+i+'_'+k]);LY.push(l);}
+let NPAR=0;for(const k in G)NPAR+=G[k].length;for(const l of LY)for(const k in l)NPAR+=l[k].length;
+document.getElementById('np').textContent=NPAR.toLocaleString('de-DE');
 
-// ---------------------------------------------------------------- Netz
-function forward(ctx, lb, c){            // ctx: N Tokens, lb: Gedächtnis-Tokens, c: [modus, stimmung, pos, takt8]
-  const x=new Float32Array(IN); let o=0;
-  const put=(T,id,n)=>{for(let k=0;k<n;k++)x[o+k]=T[id*n+k];o+=n;};
-  for(let i=0;i<N;i++)put(P.E,ctx[i],D);
-  for(let i=0;i<LAGS.length;i++)put(P.E,lb[i],D);
-  put(P.Em,c[0],DC);put(P.Eo,c[1],DC);put(P.Ep,c[2],DC);put(P.Eb,c[3],DC);
-  const h=Float32Array.from(P.b1);
-  for(let i=0;i<IN;i++){const xi=x[i];if(xi===0)continue;const r=i*H;for(let j=0;j<H;j++)h[j]+=xi*P.W1[r+j];}
-  for(let j=0;j<H;j++)h[j]=Math.tanh(h[j]);
-  const lg=Float32Array.from(P.b2);
-  for(let j=0;j<H;j++){const hj=h[j],r=j*V;for(let k=0;k<V;k++)lg[k]+=hj*P.W2[r+k];}
+// ---------------------------------------------------------------- Transformer (mit Zwischenspeicher)
+function lnorm(x,g,b){const n=x.length;let m=0;for(let i=0;i<n;i++)m+=x[i];m/=n;let v=0;for(let i=0;i<n;i++){const t=x[i]-m;v+=t*t;}v=Math.sqrt(v/n+1e-5);
+  const o=new Float32Array(n);for(let i=0;i<n;i++)o[i]=(x[i]-m)/v*g[i]+b[i];return o;}
+function matvec(x,Wm,nin,nout,bias){const o=bias?Float32Array.from(bias):new Float32Array(nout);
+  for(let i=0;i<nin;i++){const xi=x[i];if(xi===0)continue;const r=i*nout;for(let j=0;j<nout;j++)o[j]+=xi*Wm[r+j];}return o;}
+const gelu=x=>0.5*x*(1+Math.tanh(0.7978845608*(x+0.044715*x*x*x)));
+function newState(){return {K:Array.from({length:NL},()=>[]),Vv:Array.from({length:NL},()=>[]),kt:[]};}
+function fork(s){return {K:s.K.map(a=>a.slice()),Vv:s.Vv.map(a=>a.slice()),kt:s.kt.slice()};}
+// Ein Schritt: Eingabe-Token tin (trägt die Note, die bei Zeit kt begann); Ziel-Slot beginnt bei qt (Achtel).
+function feed(s,tin,kt,qt,mode,mood){
+  const pos=qt%8,bar8=Math.floor(qt/8)%8;
+  let x=new Float32Array(DM);
+  for(let i=0;i<DM;i++)x[i]=G.E[tin*DM+i]+G.Ep[pos*DM+i]+G.Eb[bar8*DM+i]+G.Em[mode*DM+i]+G.Eo[mood*DM+i];
+  s.kt.push(kt);const n=s.kt.length,lo=Math.max(0,n-WIN);
+  for(let li=0;li<NL;li++){
+    const l=LY[li],h=lnorm(x,l.ln1_g,l.ln1_b);
+    const q=matvec(h,l.Wq,DM,DM),k=matvec(h,l.Wk,DM,DM),v=matvec(h,l.Wv,DM,DM);
+    s.K[li].push(k);s.Vv[li].push(v);
+    const ctx=new Float32Array(DM),sc=new Float32Array(n-lo);
+    for(let hh=0;hh<NH;hh++){
+      let mx=-1e30;
+      for(let j=lo;j<n;j++){const kj=s.K[li][j];let dot=0;for(let i=0;i<DHD;i++)dot+=q[hh*DHD+i]*kj[hh*DHD+i];
+        const lag=Math.min(Math.max(qt-s.kt[j],0),MAXLAG);dot=dot/Math.sqrt(DHD)+l.lag[hh*(MAXLAG+1)+lag];sc[j-lo]=dot;if(dot>mx)mx=dot;}
+      let sum=0;for(let j=0;j<n-lo;j++){sc[j]=Math.exp(sc[j]-mx);sum+=sc[j];}
+      for(let j=lo;j<n;j++){const w=sc[j-lo]/sum,vj=s.Vv[li][j];for(let i=0;i<DHD;i++)ctx[hh*DHD+i]+=w*vj[hh*DHD+i];}
+    }
+    const ao=matvec(ctx,l.Wo,DM,DM);for(let i=0;i<DM;i++)x[i]+=ao[i];
+    const h2=lnorm(x,l.ln2_g,l.ln2_b),f=matvec(h2,l.W1,DM,FF,l.b1);for(let i=0;i<FF;i++)f[i]=gelu(f[i]);
+    const fo=matvec(f,l.W2,FF,DM,l.b2);for(let i=0;i<DM;i++)x[i]+=fo[i];
+  }
+  const hf=lnorm(x,G.lnf_g,G.lnf_b),lg=new Float32Array(V);
+  for(let t=0;t<V;t++){let a=G.bout[t];const r=t*DM;for(let i=0;i<DM;i++)a+=hf[i]*G.E[r+i];lg[t]=a;}
   return lg;
 }
 const durOf=t=>DURS[t%DURS.length], pitchOf=t=>LOW+Math.floor(t/DURS.length);
-
-function sample(toks, tl, total, temp, mode, mood){
-  const cum=tl.length;
-  const ctx=new Array(N).fill(PAD).concat(toks).slice(-N);
-  const lb=LAGS.map(L=>cum-L>=0?tl[cum-L]:PAD);
-  const lg=forward(ctx,lb,[mode,mood,cum%8,Math.floor(cum/8)%8]);
-  const room=Math.min(8-cum%8,total-cum);
-  const z=[];
+function prefill(toks,mode,mood){        // BOS + bisherige Noten einspeisen -> Zustand und Logits für die nächste Note
+  const s=newState();let cum=0,lg=feed(s,PAD,-8,0,mode,mood);
+  for(const t of toks){const st=cum;cum+=durOf(t);lg=feed(s,t,st,cum,mode,mood);}
+  return {s,lg,cum};
+}
+function pick(lg,cum,total,temp){
+  const room=Math.min(8-cum%8,total-cum),z=[];
   for(let t=0;t<V;t++){
-    const d=durOf(t);
-    const bad=d>room||(cum+d===total&&((pitchOf(t)-60)%12+12)%12!==0);   // Takt einhalten, auf dem Grundton enden
+    const dd=durOf(t);
+    const bad=dd>room||(cum+dd===total&&((pitchOf(t)-60)%12+12)%12!==0);   // Takt einhalten, auf dem Grundton enden
     z.push(bad?-1e9:lg[t]/temp);
   }
   const thr=[...z].sort((a,b)=>b-a)[7], mx=Math.max(...z);
@@ -106,13 +126,13 @@ function sample(toks, tl, total, temp, mode, mood){
   for(let t=0;t<V;t++){r-=p[t];if(r<=0)return t;}
   return p.findIndex(v=>v>0);
 }
-function extend(toks, bars, temp, mode, mood){
-  toks=toks.slice();
-  const tl=[]; toks.forEach(t=>{for(let k=0;k<durOf(t);k++)tl.push(t);});
-  const total=Math.ceil(tl.length/8)*8+bars*8;
-  while(tl.length<total){const t=sample(toks,tl,total,temp,mode,mood);toks.push(t);for(let k=0;k<durOf(t);k++)tl.push(t);}
-  return toks;
+function extendFrom(pf,toks,bars,temp,mode,mood){   // pf: prefill(toks); hängt `bars` Takte an (ganze Takte)
+  const s=fork(pf.s),out=toks.slice();let lg=pf.lg,cum=pf.cum;
+  const total=Math.ceil(cum/8)*8+bars*8;
+  while(cum<total){const t=pick(lg,cum,total,temp);out.push(t);const st=cum;cum+=durOf(t);if(cum<total)lg=feed(s,t,st,cum,mode,mood);}
+  return out;
 }
+function extend(toks,bars,temp,mode,mood){return extendFrom(prefill(toks,mode,mood),toks,bars,temp,mode,mood);}
 
 // ---------------------------------------------------------------- Prüfer
 // Misst typische Fehler (ungelöste Sprünge, Tonumfang, Zickzack, Tonwiederholungen, ungewöhnliche Rhythmen,
@@ -140,7 +160,7 @@ function scoreTune(t){
   return 1-(0.25*unrec+3*huge+0.05*Math.max(0,rng-14)+0.1*Math.max(0,best-3)+0.05*Math.max(0,zbest-6)
     +0.3*(1-rhy)+(endOk?0:0.2)+(vari<5?0.1:0)+0.15*Math.max(0,0.2-rep)/0.2);
 }
-const TRIES=8; let lastScore=null;
+const TRIES=6; let lastScore=null;
 function bestOf(gen){let b=null,bs=-9;for(let i=0;i<TRIES;i++){const t=gen();const s=scoreTune(t);if(s>bs){bs=s;b=t;}}lastScore=bs;return b;}
 
 // ---------------------------------------------------------------- Zustand
@@ -171,7 +191,7 @@ function compose(){
     draw();play();
   });
 }
-function more(){if(!toks.length)return;stop();busy(()=>{const base=toks;toks=bestOf(()=>extend(base,+$('bars').value,temp(),mode,mood));draw();play();});}
+function more(){if(!toks.length)return;stop();busy(()=>{const base=toks,pf=prefill(base,mode,mood);toks=bestOf(()=>extendFrom(pf,base,+$('bars').value,temp(),mode,mood));draw();play();});}
 
 // ---------------------------------------------------------------- Piano-Roll
 const cv=$('roll'),cx=cv.getContext('2d'),PX=12,ROW=7;
