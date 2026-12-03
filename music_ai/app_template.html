@@ -93,12 +93,14 @@ function sample(toks, tl, total, temp, mode, mood){
   const ctx=new Array(N).fill(PAD).concat(toks).slice(-N);
   const lb=LAGS.map(L=>cum-L>=0?tl[cum-L]:PAD);
   const lg=forward(ctx,lb,[mode,mood,cum%8,Math.floor(cum/8)%8]);
-  const room=total-cum;
+  const room=total-cum,n=toks.length,pp=n?pitchOf(toks[n-1]):-1,p2=n>1?pitchOf(toks[n-2]):-2;
   const z=[];
   for(let t=0;t<V;t++){
     const d=durOf(t);
     const bad=d>room||(cum+d===total&&((pitchOf(t)-60)%12+12)%12!==0);   // Ende einhalten, auf dem Grundton enden
-    z.push(bad?-1e9:lg[t]/temp);
+    let v=bad?-1e9:lg[t]/temp;
+    if(!bad&&pitchOf(t)===pp)v=pp===p2?-1e9:v-0.8/temp;      // Tonwiederholungen dämpfen, nie mehr als zwei gleiche in Folge
+    z.push(v);
   }
   const thr=[...z].sort((a,b)=>b-a)[7], mx=Math.max(...z);
   const p=z.map(v=>v<thr?0:Math.exp(v-mx));

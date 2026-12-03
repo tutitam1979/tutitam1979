@@ -276,10 +276,14 @@ def generate(P, mode, mood, seed, bars, temp=0.8, topk=12):
         c = np.array([[mode, mood, cum % 8, (cum // 8) % 8]], np.int8)
         lg = forward(P, ctx, lb, c)[2][0] / temp
         room = total - cum                       # Noten dürfen über Taktgrenzen reichen, nur das Ende ist fest
+        pp = untok(toks[-1])[0] if toks else -1
+        p2 = untok(toks[-2])[0] if len(toks) > 1 else -2
         for t in range(V):
             p_, d_ = untok(t)
             if d_ > room or (cum + d_ == total and (p_ - 60) % 12 != 0):
                 lg[t] = -1e9
+            elif p_ == pp:                       # Tonwiederholungen dämpfen, nie mehr als zwei gleiche Töne in Folge
+                lg[t] = -1e9 if pp == p2 else lg[t] - 0.8 / temp
         lg[lg < np.sort(lg)[-topk]] = -1e9
         pr = np.exp(lg - lg.max())
         pr /= pr.sum()
