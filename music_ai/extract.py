@@ -94,7 +94,7 @@ def detect_mode(notes):
     return best[1], best[0], last
 
 
-def process(score, src):
+def process(score, src, thr=0.97):
     parts = score.parts if hasattr(score, "parts") and len(score.parts) else [score]
     part = parts[0]
     tss = list(part.recurse().getElementsByClass(meter.TimeSignature))
@@ -111,7 +111,7 @@ def process(score, src):
     if sum(d for _, d in notes) < 64:
         return None, "kurz"
     mode, frac, last = detect_mode(notes)
-    if frac < 0.97:
+    if frac < thr:
         return None, "tonleiter"
     shift = -last if last <= 6 else 12 - last
     notes = [(m + shift, d) for m, d in notes]
@@ -130,11 +130,14 @@ def process(score, src):
 
 def main():
     t0 = time.time()
+    bach_only = len(sys.argv) > 1 and sys.argv[1] == "bach"
     paths = [str(p) for p in corpus.getCorePaths()]
     sel = [p for p in paths if any(k in p for k in ("ryansMammoth", "oneills1850", "essenFolksong", "airdsAirs"))]
     from music21.corpus import chorales
     out, fail = [], {}
-    items = [(p, p.split("/corpus/")[1].split("/")[0]) for p in sel]
+    items = [] if bach_only else [(p, p.split("/corpus/")[1].split("/")[0]) for p in sel]
+    if bach_only:
+        out = [t for t in json.load(open(os.path.join(HERE, "data", "real_tunes.json"))) if t["src"] != "bach"]
     def _timeout(*_):
         raise TimeoutError()
     signal.signal(signal.SIGALRM, _timeout)
@@ -162,7 +165,7 @@ def main():
     for sc in chorales.Iterator():
         signal.alarm(10)
         try:
-            r, why = process(sc, "bach")
+            r, why = process(sc, "bach", 0.90)
         except BaseException:
             r, why = None, "fehler"
         signal.alarm(0)

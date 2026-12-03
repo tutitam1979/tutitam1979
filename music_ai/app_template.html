@@ -56,7 +56,7 @@ canvas{display:block}
   <label><span>Tempo: <span id="bpmv"></span> BPM</span>
     <input type="range" id="bpm" min="50" max="200" value="100"></label>
   <label style="grid-column:span 2"><span>Kreativität: <span id="tv"></span> (links = sicher, rechts = überraschend)</span>
-    <input type="range" id="temp" min="30" max="150" value="80"></label>
+    <input type="range" id="temp" min="30" max="150" value="60"></label>
 </div>
 <div class="row">
   <button id="midi">MIDI speichern</button>
@@ -100,7 +100,7 @@ function sample(toks, tl, total, temp, mode, mood){
     const bad=d>room||(cum+d===total&&((pitchOf(t)-60)%12+12)%12!==0);   // Takt einhalten, auf dem Grundton enden
     z.push(bad?-1e9:lg[t]/temp);
   }
-  const thr=[...z].sort((a,b)=>b-a)[11], mx=Math.max(...z);
+  const thr=[...z].sort((a,b)=>b-a)[7], mx=Math.max(...z);
   const p=z.map(v=>v<thr?0:Math.exp(v-mx));
   let r=Math.random()*p.reduce((a,b)=>a+b,0);
   for(let t=0;t<V;t++){r-=p[t];if(r<=0)return t;}
@@ -118,7 +118,7 @@ function extend(toks, bars, temp, mode, mood){
 const $=id=>document.getElementById(id);
 const MODE_LABEL=['Dur','Moll','Dorisch','Mixolydisch','Lydisch'];
 const MODE_HINT=['Hell und klar.','Dunkel und ernst.','Moll mit hellerer Sexte – wehmütig, aber offen.','Dur mit tiefer Septime – locker, wie Folk und Rock.','Dur mit erhöhter Quarte – schwebend, verträumt.'];
-const MOODS=['ruhig','fröhlich','wehmütig','lebhaft'], TEMPO=[76,116,84,140];
+const MOODS=['ruhig','fröhlich','wehmütig','lebhaft'], TEMPO=[66,88,72,104];
 let mode=0, mood=1, toks=[], playing=null;
 function chips(id,labels,get,set){
   const box=$(id);labels.forEach((l,i)=>{const b=document.createElement('button');b.textContent=l;
@@ -168,17 +168,18 @@ function voice(ac,dest,t,dur,f,inst){
   const g=ac.createGain(),o=ac.createOscillator();o.connect(g);g.connect(dest);o.frequency.value=f;
   if(inst==='piano'){
     o.setPeriodicWave(ac.createPeriodicWave(new Float32Array([0,1,.5,.3,.15,.08]),new Float32Array(6)));
-    const end=t+Math.max(dur*1.4,1.0);
-    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.32,t+.008);
-    g.gain.exponentialRampToValueAtTime(.0005,end);o.start(t);o.stop(end);
+    const end=t+dur;
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.3,t+.01);
+    g.gain.exponentialRampToValueAtTime(.12,Math.max(end-.02,t+.03));
+    g.gain.linearRampToValueAtTime(0,end+.07);o.start(t);o.stop(end+.09);
   }else if(inst==='flute'){
     o.type='triangle';const end=t+dur*.95;
     g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.28,t+.05);
     g.gain.setValueAtTime(.28,Math.max(end-.05,t+.06));g.gain.linearRampToValueAtTime(0,end+.08);o.start(t);o.stop(end+.1);
   }else{
-    o.type='sine';o.frequency.value=f*2;const end=t+1.4;
-    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.3,t+.003);
-    g.gain.exponentialRampToValueAtTime(.0005,end);o.start(t);o.stop(end);
+    o.type='sine';o.frequency.value=f*2;const end=t+Math.min(Math.max(dur*1.1,.3),1.0);
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.3,t+.004);
+    g.gain.exponentialRampToValueAtTime(.0008,end);o.start(t);o.stop(end);
   }
 }
 function schedule(ac,dest,ns,t0,bpm,inst){

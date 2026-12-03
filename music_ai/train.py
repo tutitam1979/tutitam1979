@@ -301,15 +301,18 @@ def load_real():
         leaps = np.mean([abs(a - b) > 2 for a, b in zip(ps, ps[1:])])
         feats.append((len(notes) / bars, np.mean(ps), leaps))
     f = np.array(feats)
-    q1, q3 = np.percentile(f[:, 0], [25, 75])
-    mid = f[(f[:, 0] > q1) & (f[:, 0] < q3)]
+    # Stimmung nach absoluter Notendichte: Reels (>= 6,5 Noten/Takt, Achtelketten) sind "lebhaft";
+    # die singbaren Melodien (Choräle, langsamere Tänze) teilen sich auf ruhig/fröhlich/wehmütig auf.
+    calm = f[:, 0] < 6.5
+    t1 = np.percentile(f[calm, 0], 33)
+    mid = f[calm & (f[:, 0] > t1)]
     z = lambda col, x: (x - mid[:, col].mean()) / (mid[:, col].std() + 1e-9)
     tunes, labels, srcs = [], [], []
     for r, (dens, pitch, leaps) in zip(raw, feats):
-        if dens <= q1:
-            mood = "ruhig"
-        elif dens >= q3:
+        if dens >= 6.5:
             mood = "lebhaft"
+        elif dens <= t1:
+            mood = "ruhig"
         else:
             mood = "fröhlich" if z(1, pitch) + z(2, leaps) >= 0 else "wehmütig"
         tunes.append([tok(m, d) for m, d in r["notes"]])
@@ -377,8 +380,12 @@ def main():
     print("Echte Melodien je Modus (Zeilen) und Stimmung (ruhig, fröhlich, wehmütig, lebhaft):")
     for i, m in enumerate(MODE_NAMES):
         print(f"  {m:12s}", cnt[i])
-    tunes = [rt[i] for i in tr_i] * rep
-    labels = [rl[i] for i in tr_i] * rep
+    LIVELY = MOOD_NAMES.index("lebhaft")
+    tunes, labels = [], []
+    for i in tr_i:                       # singbare Melodien häufiger, Reels nur einfach
+        k = 1 if rl[i][1] == LIVELY else rep
+        tunes += [rt[i]] * k
+        labels += [rl[i]] * k
     for mi, mode in enumerate(MODE_NAMES):
         for oi, mood in enumerate(MOOD_NAMES):
             for _ in range(synth):
