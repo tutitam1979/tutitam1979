@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""Zieht echte, gemeinfreie Melodien aus dem music21-Korpus (Volkstänze, Volkslieder, Bach-Choräle)
-und schreibt sie als Liste von (Tonhöhe, Dauer in Achteln) nach data/real_tunes.json.
+"""Zieht echte, gemeinfreie Melodien aus dem music21-Korpus nach data/real_tunes.json.
 
-Benötigt music21 (nur hier, nicht fürs Training):  python3 -m venv /tmp/m21env && /tmp/m21env/bin/pip install music21
+Quellen: Volks- und Tanzmelodien (Ryan's Mammoth, O'Neill's, Essen, Aird's Airs, auch Sammelbände mit
+vielen Liedern pro Datei), Bach-Choräle, Renaissance (Palestrina, Monteverdi, Josquin, Trecento).
+Jede Melodie: oberste Stimme, auf Achtel quantisiert, Takte zu 8 Achteln (4/4, 2/4, 2/2; 4/2 wird
+halbiert), lange Pausen trennen Phrasen, lange Stücke werden in 16-Takte-Abschnitte geteilt,
+Grundton = Schlusston, auf C transponiert.
+
+Benötigt music21:  python3 -m venv /tmp/m21env && /tmp/m21env/bin/pip install music21
 Aufruf: /tmp/m21env/bin/python extract.py
 """
+import collections
 import json
 import os
 import signal
 import sys
 import time
 
-from music21 import converter, corpus, meter
+from music21 import converter, corpus, meter, stream
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DURS_ALL = [8, 6, 4, 3, 2, 1]
@@ -19,7 +25,9 @@ MODES = {
     "dur": [0, 2, 4, 5, 7, 9, 11], "moll": [0, 2, 3, 5, 7, 8, 10], "dorisch": [0, 2, 3, 5, 7, 9, 10],
     "mixolydisch": [0, 2, 4, 5, 7, 9, 10], "lydisch": [0, 2, 4, 6, 7, 9, 11],
 }
-OK_METERS = {"4/4", "2/4", "2/2"}
+SOURCES = ("ryansMammoth", "oneills1850", "essenFolksong", "airdsAirs", "palestrina", "monteverdi", "josquin",
+           "trecento", "ciconia", "johnson_j_r", "schumann_robert", "schumann_clara")
+THR = {"bach": 0.90, "palestrina": 0.95, "monteverdi": 0.95, "josquin": 0.95, "trecento": 0.95}
 
 
 def split_dur(d):
@@ -31,16 +39,26 @@ def split_dur(d):
     return out
 
 
-def melody_events(part):
-    """Liste (start, ende, midi) in Achteln; Bindebögen werden verlängert, Pausen später aufgefüllt."""
+def bar_scale(part):
+    """(Takt in Vierteln, Faktor Viertel -> Achtel) oder None, wenn die Taktart nicht passt."""
+    tss = list(part.recurse().getElementsByClass(meter.TimeSignature))
+    bars = {round(float(t.barDuration.quarterLength), 3) for t in tss}
+    if len(bars) != 1:
+        return None
+    bar = bars.pop()
+    if bar == 8.0:
+        return bar, 1          # 4/2: halbe Notenwerte, Takt = 8 Achtel
+    if bar in (4.0, 2.0):
+        return bar, 2
+    return None
+
+
+def melody_events(part, k):
     ev = []
     for n in part.flatten().notes:
-        if n.isChord:
-            midi = max(p.midi for p in n.pitches)
-        else:
-            midi = n.pitch.midi
-        s = round(float(n.offset) * 2)
-        e = round(float(n.offset + n.quarterLength) * 2)
+        midi = max(p.midi for p in n.pitches) if n.isChord else n.pitch.midi
+        s = round(float(n.offset) * k)
+        e = round(float(n.offset + n.quarterLength) * k)
         tie = n.tie.type if n.tie is not None else None
         if tie in ("stop", "continue") and ev and ev[-1][2] == midi:
             ev[-1][1] = max(ev[-1][1], e)
@@ -48,7 +66,6 @@ def melody_events(part):
         if e > s:
             ev.append([s, e, midi])
     ev.sort(key=lambda x: (x[0], -x[2]))
-    # gleichzeitige Noten: nur die oberste behalten
     out = []
     for x in ev:
         if out and out[-1][0] == x[0]:
@@ -58,16 +75,16 @@ def melody_events(part):
 
 
 def tile(ev, start):
-    """Zeit lückenlos mit Noten füllen, ab Taktbeginn `start`, nur ganze Takte, Noten an Taktgrenzen teilen."""
+    """Zeit lückenlos mit Noten füllen ab Taktbeginn `start`; nur ganze Takte; Noten an Taktgrenzen teilen."""
     ev = [[s - start, e - start, m] for s, e, m in ev if e - start > 0]
     ev = [[max(s, 0), e, m] for s, e, m in ev]
     for i in range(len(ev) - 1):
-        ev[i][1] = ev[i + 1][0]                   # Pausen/Überlappung: bis zur nächsten Note
+        ev[i][1] = ev[i + 1][0]
     ev = [x for x in ev if x[1] > x[0]]
     if not ev:
         return []
     raw = ev[-1][1]
-    if raw % 8 and 8 - raw % 8 <= 4:        # Auftakt-Stücke: letzter Takt ist verkürzt -> Schlusston verlängern
+    if raw % 8 and 8 - raw % 8 <= 4:        # verkürzter letzter Takt (Auftakt-Stücke): Schlusston verlängern
         ev[-1][1] = raw + 8 - raw % 8
         raw = ev[-1][1]
     total = (raw // 8) * 8
@@ -94,25 +111,12 @@ def detect_mode(notes):
     return best[1], best[0], last
 
 
-def process(score, src, thr=0.97):
-    parts = score.parts if hasattr(score, "parts") and len(score.parts) else [score]
-    part = parts[0]
-    tss = list(part.recurse().getElementsByClass(meter.TimeSignature))
-    if not tss or {t.ratioString for t in tss} - OK_METERS:
-        return None, "meter"
-    ts = tss[0]
-    bar = ts.barDuration.quarterLength
-    ms = list(part.getElementsByClass("Measure"))
-    start = 0
-    if ms and ms[0].duration.quarterLength < bar - 0.01:
-        start = round((ms[0].offset + ms[0].duration.quarterLength) * 2)
-    ev = melody_events(part)
-    notes = tile(ev, start)
+def finish(notes, src, thr):
     if sum(d for _, d in notes) < 64:
-        return None, "kurz"
+        return None
     mode, frac, last = detect_mode(notes)
     if frac < thr:
-        return None, "tonleiter"
+        return None
     shift = -last if last <= 6 else 12 - last
     notes = [(m + shift, d) for m, d in notes]
     ps = sorted(m for m, _ in notes)
@@ -124,65 +128,118 @@ def process(score, src, thr=0.97):
         notes = [(m + 12, d) for m, d in notes]
         med += 12
     if min(m for m, _ in notes) < 48 or max(m for m, _ in notes) > 84:
-        return None, "tonraum"
-    return dict(src=src, mode=mode, notes=notes), None
+        return None
+    return dict(src=src, mode=mode, notes=notes)
+
+
+def process(score, src):
+    """-> Liste von Melodien (leer, wenn nichts passt)."""
+    parts = list(score.parts) if hasattr(score, "parts") and len(score.parts) else [score]
+    if len(parts) > 1:
+        def mean_pitch(p):
+            ps = [max(x.midi for x in n.pitches) for n in p.flatten().notes]
+            return sum(ps) / len(ps) if ps else 0
+        part = max(parts, key=mean_pitch)           # oberste Stimme
+    else:
+        part = parts[0]
+    bs = bar_scale(part)
+    if not bs:
+        return [], "meter"
+    bar, k = bs
+    ms = list(part.getElementsByClass("Measure"))
+    start = 0
+    if ms and ms[0].duration.quarterLength < bar - 0.01:
+        start = round((ms[0].offset + ms[0].duration.quarterLength) * k)
+    ev = melody_events(part, k)
+    if not ev:
+        return [], "leer"
+    segs, cur = [], [ev[0]]
+    for a, b in zip(ev, ev[1:]):
+        if b[0] - a[1] > 8:                      # lange Pause trennt Phrasen
+            segs.append(cur)
+            cur = []
+        cur.append(b)
+    segs.append(cur)
+    out, why = [], "kurz"
+    thr = THR.get(src, 0.97)
+    for seg in segs:
+        g0 = max(start, start + ((seg[0][0] - start) // 8) * 8)
+        if seg[0][0] > g0:                       # Pause am Phrasenanfang: erste Note bis zum Taktbeginn verlängern
+            seg[0] = [g0, seg[0][1], seg[0][2]]
+        notes = tile(seg, g0)
+        total = sum(d for _, d in notes) // 8
+        chunks = [notes]
+        if total > 24:                           # lange Stücke in 16-Takte-Abschnitte teilen
+            chunks, c, cum = [], [], 0
+            for m, d in notes:
+                c.append((m, d))
+                cum += d
+                if cum >= 128 and cum % 8 == 0:
+                    chunks.append(c)
+                    c, cum = [], 0
+            if c and sum(d for _, d in c) >= 64:
+                chunks.append(c)
+        for ch in chunks:
+            r = finish(ch, src, thr)
+            if r:
+                out.append(r)
+            else:
+                why = "tonleiter"
+    return out, (None if out else why)
+
+
+def src_of(p):
+    return p.split("/corpus/")[1].split("/")[0]
 
 
 def main():
     t0 = time.time()
-    bach_only = len(sys.argv) > 1 and sys.argv[1] == "bach"
     paths = [str(p) for p in corpus.getCorePaths()]
-    sel = [p for p in paths if any(k in p for k in ("ryansMammoth", "oneills1850", "essenFolksong", "airdsAirs"))]
-    from music21.corpus import chorales
-    out, fail = [], {}
-    items = [] if bach_only else [(p, p.split("/corpus/")[1].split("/")[0]) for p in sel]
-    if bach_only:
-        out = [t for t in json.load(open(os.path.join(HERE, "data", "real_tunes.json"))) if t["src"] != "bach"]
+    items = [(p, src_of(p)) for p in paths if src_of(p) in SOURCES and p.rsplit(".", 1)[-1] in ("abc", "krn", "mxl", "xml", "musicxml")]
+    print(f"{len(items)} Dateien aus {len(set(s for _, s in items))} Quellen", flush=True)
+    out, fail = [], collections.Counter()
+
     def _timeout(*_):
         raise TimeoutError()
     signal.signal(signal.SIGALRM, _timeout)
     for i, (p, src) in enumerate(items):
-        signal.alarm(10)
+        signal.alarm(60)
         try:
             sc = converter.parse(p)
-            try:
-                sc = sc.expandRepeats()
-            except Exception:
-                pass
-            r, why = process(sc, src)
+            scores = list(sc.scores) if isinstance(sc, stream.Opus) else [sc]
+            for s_ in scores:
+                try:
+                    s_ = s_.expandRepeats()
+                except Exception:
+                    pass
+                r, why = process(s_, src)
+                out += r
+                if not r:
+                    fail[why] += 1
         except BaseException as ex:
-            r, why = None, "zeit" if isinstance(ex, TimeoutError) else "fehler"
-            if why == "zeit":
-                print("Zeitlimit:", p.split('/')[-1], flush=True)
+            fail["zeit" if isinstance(ex, TimeoutError) else "fehler"] += 1
         signal.alarm(0)
-        if r:
-            out.append(r)
-        else:
-            fail[why] = fail.get(why, 0) + 1
         if i % 50 == 0:
-            print(f"{i}/{len(items)}  ok={len(out)}  ({time.time() - t0:.0f}s)", flush=True)
-    n_bach = 0
+            print(f"{i}/{len(items)}  Melodien={len(out)}  ({time.time() - t0:.0f}s)", flush=True)
+    from music21.corpus import chorales
+    nb = 0
     for sc in chorales.Iterator():
-        signal.alarm(10)
+        signal.alarm(30)
         try:
-            r, why = process(sc, "bach", 0.90)
+            r, why = process(sc, "bach")
+            out += r
+            nb += len(r)
         except BaseException:
-            r, why = None, "fehler"
+            fail["bach-fehler"] += 1
         signal.alarm(0)
-        if r:
-            out.append(r)
-            n_bach += 1
-        else:
-            fail["bach-" + why] = fail.get("bach-" + why, 0) + 1
-    print("Bach-Choräle:", n_bach)
-    print("verworfen:", fail)
+    print("Bach-Choräle:", nb)
+    print("verworfen:", dict(fail))
     os.makedirs(os.path.join(HERE, "data"), exist_ok=True)
     with open(os.path.join(HERE, "data", "real_tunes.json"), "w") as fh:
         json.dump(out, fh, separators=(",", ":"))
-    import collections
     print("Melodien:", len(out), "| Töne:", sum(len(t["notes"]) for t in out))
-    print("Quellen:", collections.Counter(t["src"] for t in out))
-    print("Modi:", collections.Counter(t["mode"] for t in out))
+    print("Quellen:", dict(collections.Counter(t["src"] for t in out)))
+    print("Modi:", dict(collections.Counter(t["mode"] for t in out)))
     print(f"Fertig in {time.time() - t0:.0f}s")
 
 
