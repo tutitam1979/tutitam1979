@@ -32,6 +32,7 @@ N, D, H = 32, 24, 512
 LAGS = [16, 32, 48, 64]             # Gedächtnis: 2, 4, 6, 8 Takte zurück (in Achteln)
 DC = 8                              # Embedding-Größe der Zusatzeingaben
 IN = N * D + len(LAGS) * D + 4 * DC
+PX, PH, WD = 0.15, 0.35, 0.05          # Dropout (Eingabe, versteckt), Gewichtsabnahme
 
 
 def tok(p, d):
@@ -223,14 +224,21 @@ def train(P, tr, va, steps, B=256, lr0=3e-3, lr1=1e-4):
         lr = lr1 + 0.5 * (lr0 - lr1) * (1 + np.cos(np.pi * s / steps))
         ix = rng.integers(0, len(X), B)
         xb, lb, cb, yb = X[ix], LB[ix], C[ix], Y[ix]
-        x, h, lg = forward(P, xb, lb, cb)
+        x, h0, _ = forward(P, xb, lb, cb)
+        n_ = len(xb)
+        mx = (rng.random(x.shape) > PX).astype(f) / (1 - PX)        # Dropout auf den Eingaben
+        x = x * mx
+        h = np.tanh(x @ P["W1"] + P["b1"])
+        mh = (rng.random(h.shape) > PH).astype(f) / (1 - PH)        # Dropout auf der versteckten Schicht
+        hd = h * mh
+        lg = hd @ P["W2"] + P["b2"]
         d = softmax(lg)
         d[np.arange(B), yb] -= 1
         d = (d / B).astype(f)
-        g = {"W2": h.T @ d, "b2": d.sum(0)}
-        dz = (d @ P["W2"].T) * (1 - h * h)
+        g = {"W2": hd.T @ d, "b2": d.sum(0)}
+        dz = ((d @ P["W2"].T) * mh) * (1 - h * h)
         g["W1"], g["b1"] = x.T @ dz, dz.sum(0)
-        dx = dz @ P["W1"].T
+        dx = (dz @ P["W1"].T) * mx
         a, b_ = N * D, N * D + len(LAGS) * D
         gE = np.zeros_like(P["E"])
         np.add.at(gE, xb, dx[:, :a].reshape(B, N, D))
@@ -244,11 +252,13 @@ def train(P, tr, va, steps, B=256, lr0=3e-3, lr1=1e-4):
             m[k] = 0.9 * m[k] + 0.1 * g[k]
             v[k] = 0.999 * v[k] + 0.001 * g[k] ** 2
             P[k] -= (lr * (m[k] / (1 - 0.9 ** s)) / (np.sqrt(v[k] / (1 - 0.999 ** s)) + 1e-8)).astype(f)
-        if s % 500 == 0:
+            if k in ("W1", "W2", "E"):
+                P[k] *= f(1 - lr * WD)                                 # Gewichtsabnahme
+        if s % 250 == 0:
             vl, va_ = loss_acc(P, va)
             if vl < best[0]:
                 best = (vl, {k: x.copy() for k, x in P.items()})
-            if s % 2000 == 0:
+            if s % 1000 == 0:
                 print(f"Schritt {s:5d}  val-loss {vl:.3f}  val-acc {va_:.3f}  bester {best[0]:.3f}  ({time.time() - t0:.0f}s)", flush=True)
     for k in P:
         P[k][...] = best[1][k]
