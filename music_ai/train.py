@@ -1,26 +1,36 @@
 #!/usr/bin/env python3
-"""Musik-KI: Mini-Netz in reinem NumPy (Training von Hand per Backpropagation).
+"""Musik-KI v2: kleines Netz in reinem NumPy (Backpropagation von Hand).
 
-Ablauf: Trainingsmelodien erzeugen -> Netz trainieren -> Gewichte exportieren
--> Web-App (web/index.html) bauen. Aufruf: python3 train.py
+Das Netz sagt die nächste Note (Tonhöhe + Dauer) vorher. Eingaben:
+  - die letzten N Noten,
+  - die Noten, die 2/4/6/8 Takte zuvor an derselben Stelle erklangen (Gedächtnis für Motive),
+  - Modus (Dur/Moll/Dorisch/Mixolydisch/Lydisch) und Stimmung (ruhig/fröhlich/wehmütig/lebhaft),
+  - Position im Takt und im 8-Takte-Abschnitt (Kadenzen).
+Trainingsdaten: Perioden mit Motiv, Wiederholung, Gegenstück, Rückkehr und Schluss.
+Aufruf: python3 train.py   (danach: python3 build.py)
 """
 import base64
 import json
 import os
+import sys
 import time
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-rng = np.random.default_rng(7)
+rng = np.random.default_rng(11)
 
 # ---------------------------------------------------------------- Vokabular
-LOW, HIGH = 48, 84                 # MIDI-Tonraum
-DURS = [1, 2, 4]                   # Dauer in Achteln
+LOW, HIGH = 48, 84
+DURS = [1, 2, 4]                    # Achtel
 NP = HIGH - LOW + 1
-V = NP * len(DURS)                 # Token = (Tonhöhe, Dauer)
-PAD = V                            # Füll-Token für den Melodieanfang
-N, D, H = 32, 24, 384              # Kontextlänge, Embedding, versteckte Schicht
+V = NP * len(DURS)
+PAD = V
+N, D, H = 32, 20, 384
+LAGS = [16, 32, 48, 64]             # Gedächtnis: 2, 4, 6, 8 Takte zurück (in Achteln)
+DC = 8                              # Embedding-Größe der Zusatzeingaben
+IN = N * D + len(LAGS) * D + 4 * DC
 
 
 def tok(p, d):
@@ -31,72 +41,155 @@ def untok(t):
     return LOW + t // len(DURS), DURS[t % len(DURS)]
 
 
-# ---------------------------------------------------- Trainingsdaten (Regeln)
-MAJOR = [0, 2, 4, 5, 7, 9, 11]
-MINOR = [0, 2, 3, 5, 7, 8, 10]
-PROGS = [[0, 4, 5, 3], [0, 5, 3, 4], [0, 3, 4, 0], [5, 3, 0, 4], [0, 3, 5, 4], [0, 4, 3, 4]]
-RHY = [[2, 2, 2, 2], [1, 1, 2, 2, 2], [4, 2, 2], [2, 2, 4], [2, 1, 1, 2, 2],
-       [1, 1, 1, 1, 2, 2], [4, 4], [2, 2, 2, 1, 1], [2, 2, 1, 1, 2]]
-IDX_LO, IDX_HI = 2, 18
+# ------------------------------------------------------------ Musiktheorie
+MODES = {
+    "dur": [0, 2, 4, 5, 7, 9, 11],
+    "moll": [0, 2, 3, 5, 7, 8, 10],
+    "dorisch": [0, 2, 3, 5, 7, 9, 10],
+    "mixolydisch": [0, 2, 4, 5, 7, 9, 10],
+    "lydisch": [0, 2, 4, 6, 7, 9, 11],
+}
+MODE_NAMES = list(MODES)
+PROGS = {   # Akkord-Stufen (0 = Tonika) für die vier Takte einer Zweitakt-Gruppe
+    "dur": [[0, 4, 5, 3], [0, 3, 4, 0], [0, 5, 3, 4]],
+    "moll": [[0, 5, 2, 6], [0, 3, 4, 0], [0, 6, 5, 4]],
+    "dorisch": [[0, 3, 0, 6], [0, 6, 3, 0], [0, 3, 6, 0]],
+    "mixolydisch": [[0, 6, 3, 0], [0, 6, 4, 0], [0, 3, 6, 0]],
+    "lydisch": [[0, 1, 0, 4], [0, 1, 4, 0], [0, 4, 1, 0]],
+}
+# Stimmungen: Rhythmen, Schrittverteilung (-3..+3 Stufen), Tonraum, Mitte
+MOODS = {
+    "ruhig": dict(rhy=[[4, 4], [4, 2, 2], [2, 2, 4], [2, 2, 2, 2]],
+                  p=[0, .04, .40, .14, .36, .05, .01], lo=5, hi=14, c=9),
+    "fröhlich": dict(rhy=[[2, 2, 2, 2], [2, 1, 1, 2, 2], [1, 1, 2, 2, 2], [2, 2, 1, 1, 2], [2, 2, 2, 1, 1]],
+                     p=[.03, .12, .25, .10, .28, .18, .04], lo=6, hi=16, c=11),
+    "wehmütig": dict(rhy=[[4, 2, 2], [2, 2, 4], [2, 1, 1, 2, 2], [4, 4], [2, 2, 2, 2]],
+                     p=[.05, .12, .45, .08, .22, .07, .01], lo=3, hi=13, c=8),
+    "lebhaft": dict(rhy=[[1, 1, 1, 1, 2, 2], [1, 1, 2, 1, 1, 2], [2, 1, 1, 1, 1, 2], [1, 1, 1, 1, 1, 1, 2],
+                         [2, 2, 1, 1, 2]],
+                    p=[.04, .14, .24, .06, .26, .20, .06], lo=5, hi=17, c=11),
+}
+MOOD_NAMES = list(MOODS)
+FINAL_BARS = [[4, 4], [2, 2, 4], [4, 2, 2]]
+DELTAS = [-3, -2, -1, 0, 1, 2, 3]
 
 
-def make_tune(minor, bars=16):
-    sc = [60 + 12 * o + s for o in (-1, 0, 1) for s in (MINOR if minor else MAJOR)]
-    prog = PROGS[rng.integers(len(PROGS))]
-    base = [RHY[rng.integers(len(RHY))] for _ in range(4)]
-    idx = 7 + int(rng.choice([0, 2, 4]))
+def snap(idx, classes, lo, hi):
+    c = [i for i in range(lo, hi + 1) if i % 7 in classes]
+    return min(c, key=lambda i: (abs(i - idx), rng.random()))
+
+
+def clip(i, lo, hi):
+    return min(max(i, lo), hi)
+
+
+def rand_deltas(n, mood):
+    p = np.array(MOODS[mood]["p"], dtype=float)
+    return [0] + [int(rng.choice(DELTAS, p=p / p.sum())) for _ in range(n - 1)]
+
+
+def make_period(mode, mood, motif=None, start=None):
+    """8 Takte: Motiv (T1-2), Variante mit Halbschluss (T3-4), Kontrast (T5-6), Rückkehr + Schluss (T7-8)."""
+    sc = [60 + 12 * o + s for o in (-1, 0, 1) for s in MODES[mode]]
+    m = MOODS[mood]
+    lo, hi = m["lo"], m["hi"]
+    if motif is None:
+        ra = m["rhy"][rng.integers(len(m["rhy"]))]
+        rb = [r for r in m["rhy"] if r[-1] >= 2]
+        rb = rb[rng.integers(len(rb))]
+        motif = dict(ra=ra, rb=rb, da=rand_deltas(len(ra), mood), db=rand_deltas(len(rb) + 1, mood)[1:])
+    ra, rb, da, db = motif["ra"], motif["rb"], motif["da"], motif["db"]
+    if start is None:
+        start = snap(m["c"] + int(rng.integers(-1, 2)), {0, 2, 4}, lo, hi)
+
+    def phrase(st, sign, end_classes, bar_b=None, final=False, vary=False):
+        rbb = bar_b if bar_b is not None else rb
+        dbb = db if bar_b is None else rand_deltas(len(bar_b) + 1, mood)[1:]
+        dd = list(da) + list(dbb)
+        if vary and len(dd) > 3 and rng.random() < 0.5:
+            k = int(rng.integers(1, len(dd) - 1))
+            dd[k] += int(rng.choice([-1, 1]))
+        idx = [clip(st, lo, hi)]
+        for d in dd[1:]:
+            idx.append(clip(idx[-1] + sign * d, lo, hi))
+        last = snap(idx[-1], end_classes, lo, hi)
+        if final and len(idx) >= 2:
+            idx[-2] = clip(last + (1 if idx[-2] >= last else -1), lo, hi)
+        idx[-1] = last
+        return idx, list(ra) + list(rbb)
+
+    sign3 = int(rng.choice([1, -1]))
+    shift3 = int(rng.choice([2, 3, -2])) if mood != "wehmütig" else int(rng.choice([-2, 2]))
+    final_bar = FINAL_BARS[rng.integers(len(FINAL_BARS))]
+    parts = [
+        phrase(start, 1, {0, 2, 4}),
+        phrase(start, 1, {1, 4}, vary=True),
+        phrase(start + shift3, sign3, {2, 4, 0}, vary=True),
+        phrase(start, 1, {0}, bar_b=final_bar, final=True),
+    ]
     out = []
-    for b in range(bars):
-        deg = prog[b % 4]
-        chord = [i for i in range(IDX_LO, IDX_HI + 1) if (i - deg) % 7 in (0, 2, 4)]
-        rhy = base[b % 4] if rng.random() < 0.7 else RHY[rng.integers(len(RHY))]
-        phrase_end = b % 8 == 7
-        if phrase_end:
-            rhy = [[4, 4], [2, 2, 4], [2, 2, 2, 2]][rng.integers(3)]
-        t = 0
-        for j, d in enumerate(rhy):
-            last = phrase_end and j == len(rhy) - 1
-            if last:
-                cands = [i for i in range(IDX_LO, IDX_HI + 1) if i % 7 == 0]
-                idx = min(cands, key=lambda i: (abs(i - idx), rng.random()))
-            elif j == 0 or (t % 4 == 0 and rng.random() < 0.6):
-                idx = min(chord, key=lambda i: (abs(i - idx), rng.random()))
-            else:
-                step = int(rng.choice([-2, -1, 0, 1, 2], p=[.12, .30, .16, .30, .12]))
-                if idx > 15:
-                    step -= int(rng.random() < 0.4)
-                if idx < 5:
-                    step += int(rng.random() < 0.4)
-                idx = min(max(idx + step, IDX_LO), IDX_HI)
-            out.append(tok(sc[idx], d))
-            t += d
-    return out
+    for idxs, durs in parts:
+        for i, d in zip(idxs, durs):
+            out.append(tok(sc[i], d))
+    return out, motif, start
 
 
-def build(tunes):
-    X, Y = [], []
-    for t in tunes:
-        seq = [PAD] * N + t
-        for i in range(N, len(seq)):
-            X.append(seq[i - N:i])
-            Y.append(seq[i])
-    return np.array(X, dtype=np.int32), np.array(Y, dtype=np.int32)
+def make_tune(mode, mood, bars=16):
+    t, motif, start = make_period(mode, mood)
+    if bars >= 16:
+        if rng.random() < 0.5:           # zweite Periode: dasselbe Motiv, andere Variation
+            t2, _, _ = make_period(mode, mood, motif=motif, start=start)
+        else:                            # oder neues Motiv
+            t2, _, _ = make_period(mode, mood)
+        t = t + t2
+    return t
+
+
+def timeline(toks):
+    return np.repeat(np.array(toks, dtype=np.int32), [untok(t)[1] for t in toks])
+
+
+def features(toks):
+    """Eingaben für jede Position einer Melodie."""
+    n = len(toks)
+    durs = np.array([untok(t)[1] for t in toks])
+    starts = np.concatenate([[0], np.cumsum(durs)[:-1]])
+    tl = np.repeat(np.array(toks, dtype=np.int32), durs)
+    padded = np.concatenate([np.full(N, PAD, np.int32), np.array(toks, np.int32)])
+    ctx = sliding_window_view(padded, N)[:n]
+    lb = np.stack([np.where(starts - L >= 0, tl[np.clip(starts - L, 0, None)], PAD) for L in LAGS], 1)
+    return ctx, lb, starts % 8, (starts // 8) % 8
+
+
+def build(tunes, labels):
+    X, LB, C, Y = [], [], [], []
+    for t, (mo, mdi) in zip(tunes, labels):
+        ctx, lb, pos, bar8 = features(t)
+        X.append(ctx)
+        LB.append(lb)
+        C.append(np.stack([np.full(len(t), mo), np.full(len(t), mdi), pos, bar8], 1))
+        Y.append(np.array(t))
+    return (np.concatenate(X).astype(np.int16), np.concatenate(LB).astype(np.int16),
+            np.concatenate(C).astype(np.int8), np.concatenate(Y).astype(np.int16))
 
 
 # ------------------------------------------------------------------- Modell
 def init():
     f = np.float32
+    r = lambda *s: rng.standard_normal(s)
     return {
-        "E": (rng.standard_normal((V + 1, D)) * 0.1).astype(f),
-        "W1": (rng.standard_normal((N * D, H)) * np.sqrt(1.0 / (N * D))).astype(f),
-        "b1": np.zeros(H, f),
-        "W2": (rng.standard_normal((H, V)) * np.sqrt(1.0 / H)).astype(f),
-        "b2": np.zeros(V, f),
+        "E": (r(V + 1, D) * 0.1).astype(f),
+        "Em": (r(len(MODES), DC) * 0.1).astype(f), "Eo": (r(len(MOODS), DC) * 0.1).astype(f),
+        "Ep": (r(8, DC) * 0.1).astype(f), "Eb": (r(8, DC) * 0.1).astype(f),
+        "W1": (r(IN, H) * np.sqrt(1.0 / IN)).astype(f), "b1": np.zeros(H, f),
+        "W2": (r(H, V) * np.sqrt(1.0 / H)).astype(f), "b2": np.zeros(V, f),
     }
 
 
-def forward(P, X):
-    x = P["E"][X].reshape(len(X), -1)
+def forward(P, X, LB, C):
+    n = len(X)
+    x = np.concatenate([P["E"][X].reshape(n, -1), P["E"][LB].reshape(n, -1),
+                        P["Em"][C[:, 0]], P["Eo"][C[:, 1]], P["Ep"][C[:, 2]], P["Eb"][C[:, 3]]], 1)
     h = np.tanh(x @ P["W1"] + P["b1"])
     return x, h, h @ P["W2"] + P["b2"]
 
@@ -107,140 +200,176 @@ def softmax(z):
     return e / e.sum(1, keepdims=True)
 
 
-def loss_acc(P, X, Y):
+def loss_acc(P, data):
+    X, LB, C, Y = data
     tot, cor = 0.0, 0
     for i in range(0, len(X), 4096):
-        _, _, lg = forward(P, X[i:i + 4096])
-        p = softmax(lg)
-        tot += -np.log(p[np.arange(len(p)), Y[i:i + 4096]] + 1e-9).sum()
-        cor += (p.argmax(1) == Y[i:i + 4096]).sum()
+        s = slice(i, i + 4096)
+        p = softmax(forward(P, X[s], LB[s], C[s])[2])
+        tot += -np.log(p[np.arange(len(p)), Y[s]] + 1e-9).sum()
+        cor += (p.argmax(1) == Y[s]).sum()
     return tot / len(X), cor / len(X)
 
 
-def train(P, Xtr, Ytr, Xva, Yva, steps=14000, B=256, lr0=3e-3, lr1=1e-4):
+def train(P, tr, va, steps, B=256, lr0=3e-3, lr1=1e-4):
     f = np.float32
+    X, LB, C, Y = tr
     m = {k: np.zeros_like(v) for k, v in P.items()}
     v = {k: np.zeros_like(x) for k, x in P.items()}
-    b1c, b2c, eps = 0.9, 0.999, 1e-8
-    t0 = time.time()
     best = (1e9, None)
+    t0 = time.time()
     for s in range(1, steps + 1):
         lr = lr1 + 0.5 * (lr0 - lr1) * (1 + np.cos(np.pi * s / steps))
-        ix = rng.integers(0, len(Xtr), B)
-        X, Y = Xtr[ix], Ytr[ix]
-        x, h, lg = forward(P, X)
+        ix = rng.integers(0, len(X), B)
+        xb, lb, cb, yb = X[ix], LB[ix], C[ix], Y[ix]
+        x, h, lg = forward(P, xb, lb, cb)
         d = softmax(lg)
-        d[np.arange(B), Y] -= 1
+        d[np.arange(B), yb] -= 1
         d = (d / B).astype(f)
         g = {"W2": h.T @ d, "b2": d.sum(0)}
         dz = (d @ P["W2"].T) * (1 - h * h)
         g["W1"], g["b1"] = x.T @ dz, dz.sum(0)
-        dx = (dz @ P["W1"].T).reshape(B, N, D)
+        dx = dz @ P["W1"].T
+        a, b_ = N * D, N * D + len(LAGS) * D
         gE = np.zeros_like(P["E"])
-        np.add.at(gE, X, dx)
+        np.add.at(gE, xb, dx[:, :a].reshape(B, N, D))
+        np.add.at(gE, lb, dx[:, a:b_].reshape(B, len(LAGS), D))
         g["E"] = gE
+        for k, name, col in (("Em", 0, b_), ("Eo", 1, b_ + DC), ("Ep", 2, b_ + 2 * DC), ("Eb", 3, b_ + 3 * DC)):
+            gg = np.zeros_like(P[k])
+            np.add.at(gg, cb[:, name], dx[:, col:col + DC])
+            g[k] = gg
         for k in P:
-            m[k] = b1c * m[k] + (1 - b1c) * g[k]
-            v[k] = b2c * v[k] + (1 - b2c) * g[k] ** 2
-            mh = m[k] / (1 - b1c ** s)
-            vh = v[k] / (1 - b2c ** s)
-            P[k] -= (lr * mh / (np.sqrt(vh) + eps)).astype(f)
-        if s % 250 == 0:
-            vl, va = loss_acc(P, Xva, Yva)
+            m[k] = 0.9 * m[k] + 0.1 * g[k]
+            v[k] = 0.999 * v[k] + 0.001 * g[k] ** 2
+            P[k] -= (lr * (m[k] / (1 - 0.9 ** s)) / (np.sqrt(v[k] / (1 - 0.999 ** s)) + 1e-8)).astype(f)
+        if s % 500 == 0:
+            vl, va_ = loss_acc(P, va)
             if vl < best[0]:
                 best = (vl, {k: x.copy() for k, x in P.items()})
-            if s % 1000 == 0:
-                print(f"Schritt {s:5d}  val-loss {vl:.3f}  val-acc {va:.3f}  bester {best[0]:.3f}  ({time.time() - t0:.0f}s)", flush=True)
+            if s % 2000 == 0:
+                print(f"Schritt {s:5d}  val-loss {vl:.3f}  val-acc {va_:.3f}  bester {best[0]:.3f}  ({time.time() - t0:.0f}s)", flush=True)
     for k in P:
         P[k][...] = best[1][k]
 
 
 # ----------------------------------------------------------- Erzeugen / Test
-def generate(P, seed, bars, temp=0.8, topk=12):
+def generate(P, mode, mood, seed, bars, temp=0.8, topk=12):
     toks = list(seed)
-    cum = sum(untok(t)[1] for t in toks)
+    tl = list(timeline(toks))
     total = bars * 8
+    cum = len(tl)
     while cum < total:
-        ctx = ([PAD] * N + toks)[-N:]
-        _, _, lg = forward(P, np.array([ctx], dtype=np.int32))
-        lg = lg[0] / temp
+        ctx = np.array([([PAD] * N + toks)[-N:]], np.int16)
+        lb = np.array([[tl[cum - L] if cum - L >= 0 else PAD for L in LAGS]], np.int16)
+        c = np.array([[mode, mood, cum % 8, (cum // 8) % 8]], np.int8)
+        lg = forward(P, ctx, lb, c)[2][0] / temp
         room = min(8 - cum % 8, total - cum)
         for t in range(V):
-            if untok(t)[1] > room:
+            p_, d_ = untok(t)
+            if d_ > room or (cum + d_ == total and (p_ - 60) % 12 != 0):
                 lg[t] = -1e9
-        thr = np.sort(lg)[-topk]
-        lg[lg < thr] = -1e9
-        p = np.exp(lg - lg.max())
-        p /= p.sum()
-        t = int(rng.choice(V, p=p))
+        lg[lg < np.sort(lg)[-topk]] = -1e9
+        pr = np.exp(lg - lg.max())
+        pr /= pr.sum()
+        t = int(rng.choice(V, p=pr))
         toks.append(t)
+        tl += [t] * untok(t)[1]
         cum += untok(t)[1]
     return toks
 
 
-def stats(tunes, minor):
-    iv = set(MINOR if minor else MAJOR)
-    n = ins = step = cross = pairs = 0
+def stats(tunes, mode):
+    iv = set(MODES[mode])
+    n = ins = step = pairs = rep = repn = endton = 0
+    notes_per_bar, pitches = [], []
     for t in tunes:
         cum, prev = 0, None
+        tl = timeline(t)
         for k in t:
             p, d = untok(k)
             n += 1
             ins += (p - 60) % 12 in iv
-            cross += (cum % 8) + d > 8
             if prev is not None:
                 pairs += 1
                 step += abs(p - prev) <= 2
+            if cum >= 16:
+                repn += 1
+                rep += untok(int(tl[cum - 16]))[0] == p
             prev = p
             cum += d
-    return ins / n, step / pairs, cross / n
+            pitches.append(p)
+        notes_per_bar.append(len(t) / (cum / 8))
+        endton += (untok(t[-1])[0] - 60) % 12 == 0
+    return dict(scale=ins / n, step=step / pairs, rep=rep / max(repn, 1), npb=np.mean(notes_per_bar),
+                pitch=np.mean(pitches), tonic=endton / len(tunes))
 
 
 def export(P, seeds, path):
-    names = ["E", "W1", "b1", "W2", "b2"]
-    out = {"N": N, "D": D, "H": H, "V": V, "PAD": PAD, "LOW": LOW, "DURS": DURS, "seeds": seeds}
-    for k in names:
+    out = {"N": N, "D": D, "H": H, "V": V, "PAD": PAD, "LOW": LOW, "DURS": DURS, "LAGS": LAGS, "DC": DC,
+           "modes": MODE_NAMES, "moods": MOOD_NAMES, "seeds": seeds}
+    for k in P:
         out[k] = base64.b64encode(P[k].astype("<f4").tobytes()).decode()
     with open(path, "w") as fh:
         json.dump(out, fh, separators=(",", ":"))
 
 
+def demo():
+    for mode, mood in (("dur", "fröhlich"), ("moll", "wehmütig"), ("dorisch", "ruhig")):
+        t = make_tune(mode, mood, 8)
+        print(f"[{mode}/{mood}]", " ".join(f"{(untok(k)[0] - 60) % 12:d}:{untok(k)[1]}" for k in t))
+
+
 def main():
+    steps = int(sys.argv[1]) if len(sys.argv) > 1 else 16000
+    per = int(sys.argv[2]) if len(sys.argv) > 2 else 500
     t0 = time.time()
-    tunes = [make_tune(minor=i % 2 == 1) for i in range(8000)]
-    ntr = int(len(tunes) * 0.9)
-    Xtr, Ytr = build(tunes[:ntr])
-    Xva, Yva = build(tunes[ntr:])
+    demo()
+    tunes, labels = [], []
+    for mi, mode in enumerate(MODE_NAMES):
+        for oi, mood in enumerate(MOOD_NAMES):
+            for _ in range(per):
+                tunes.append(make_tune(mode, mood))
+                labels.append((mi, oi))
+    order = rng.permutation(len(tunes))
+    tunes = [tunes[i] for i in order]
+    labels = [labels[i] for i in order]
+    ntr = int(len(tunes) * 0.92)
+    tr = build(tunes[:ntr], labels[:ntr])
+    va = build(tunes[ntr:], labels[ntr:])
     P = init()
     nparams = sum(v.size for v in P.values())
-    print(f"Daten: {len(Xtr)} Trainings-, {len(Xva)} Validierungsbeispiele; Parameter: {nparams}")
-    train(P, Xtr, Ytr, Xva, Yva)
-    vl, va = loss_acc(P, Xva, Yva)
-    print(f"Endergebnis val-loss {vl:.3f} val-acc {va:.3f}")
+    print(f"Daten: {len(tr[0])} Trainings-, {len(va[0])} Validierungsbeispiele; Parameter: {nparams}", flush=True)
+    train(P, tr, va, steps)
+    vl, vacc = loss_acc(P, va)
+    print(f"Endergebnis val-loss {vl:.3f} val-acc {vacc:.3f}", flush=True)
 
-    # Qualitätscheck: erzeugte Melodien vs. Trainingsdaten
-    seeds = {"major": [], "minor": []}
-    for i, t in enumerate(tunes[:200]):
+    # Seeds: erster Takt echter Trainingsmelodien je Modus/Stimmung
+    seeds = {m: {o: [] for o in MOOD_NAMES} for m in MODE_NAMES}
+    for t, (mi, oi) in zip(tunes[:2000], labels[:2000]):
         bar, cum = [], 0
         for k in t:
             bar.append(k)
             cum += untok(k)[1]
             if cum >= 8:
                 break
-        seeds["minor" if i % 2 else "major"].append(bar)
-    seeds = {k: v[:40] for k, v in seeds.items()}
-    for name, minor in (("Dur", False), ("Moll", True)):
-        gen = [generate(P, seeds["minor" if minor else "major"][i % 40], 16) for i in range(40)]
-        ref = [t for i, t in enumerate(tunes[:200]) if (i % 2 == 1) == minor]
-        a, b, c = stats(gen, minor)
-        ra, rb, rc = stats(ref, minor)
-        print(f"{name}: in Tonleiter {a:.1%} (Daten {ra:.1%}) | Schrittbewegung {b:.1%} (Daten {rb:.1%}) | "
-              f"Taktgrenze verletzt {c:.1%} (Daten {rc:.1%})")
+        s = seeds[MODE_NAMES[mi]][MOOD_NAMES[oi]]
+        if len(s) < 12:
+            s.append(bar)
+
+    print("\nQualität (erzeugt | Trainingsdaten): Tonleiter, Schritte, Wiederholung nach 2 Takten, Noten/Takt, mittl. Tonhöhe, Schluss auf Grundton")
+    for mi, mode in enumerate(MODE_NAMES):
+        for oi, mood in enumerate(MOOD_NAMES):
+            gen = [generate(P, mi, oi, seeds[mode][mood][i % 12], 16) for i in range(10)]
+            ref = [make_tune(mode, mood) for _ in range(40)]
+            g, r = stats(gen, mode), stats(ref, mode)
+            print(f"{mode:12s} {mood:9s} | {g['scale']:.0%} {g['step']:.0%} {g['rep']:.0%} {g['npb']:.1f} {g['pitch']:.0f} {g['tonic']:.0%}"
+                  f" | {r['scale']:.0%} {r['step']:.0%} {r['rep']:.0%} {r['npb']:.1f} {r['pitch']:.0f} {r['tonic']:.0%}", flush=True)
 
     os.makedirs(os.path.join(HERE, "build"), exist_ok=True)
     export(P, seeds, os.path.join(HERE, "build", "weights.json"))
     np.savez(os.path.join(HERE, "build", "weights.npz"), **P)
-    print(f"Fertig in {time.time() - t0:.0f}s, Gewichte: {nparams * 4 / 1e6:.2f} MB (float32)")
+    print(f"\nFertig in {time.time() - t0:.0f}s, Gewichte: {nparams * 4 / 1e6:.2f} MB (float32), {nparams} Parameter")
 
 
 if __name__ == "__main__":
