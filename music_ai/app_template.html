@@ -93,11 +93,11 @@ function sample(toks, tl, total, temp, mode, mood){
   const ctx=new Array(N).fill(PAD).concat(toks).slice(-N);
   const lb=LAGS.map(L=>cum-L>=0?tl[cum-L]:PAD);
   const lg=forward(ctx,lb,[mode,mood,cum%8,Math.floor(cum/8)%8]);
-  const room=Math.min(8-cum%8,total-cum);
+  const room=total-cum;
   const z=[];
   for(let t=0;t<V;t++){
     const d=durOf(t);
-    const bad=d>room||(cum+d===total&&((pitchOf(t)-60)%12+12)%12!==0);   // Takt einhalten, auf dem Grundton enden
+    const bad=d>room||(cum+d===total&&((pitchOf(t)-60)%12+12)%12!==0);   // Ende einhalten, auf dem Grundton enden
     z.push(bad?-1e9:lg[t]/temp);
   }
   const thr=[...z].sort((a,b)=>b-a)[7], mx=Math.max(...z);
