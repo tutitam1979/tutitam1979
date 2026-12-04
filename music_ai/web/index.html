@@ -54,7 +54,7 @@ canvas{display:block}
   <label>Grundton
     <select id="key"></select></label>
   <label>Instrument
-    <select id="inst"><option value="synth">Synth-Lead</option><option value="guitar">Gitarre</option><option value="piano">Klavier</option><option value="flute">Flöte</option><option value="box">Spieluhr</option></select></label>
+    <select id="inst"><option value="synth">Synth-Lead</option><option value="guitar">Gitarre</option><option value="dist">Verzerrte Gitarre</option><option value="strings">Streicher</option><option value="ghost">Gruselklang</option><option value="piano">Klavier</option><option value="flute">Flöte</option><option value="box">Spieluhr</option></select></label>
   <label>Begleitung
     <select id="acc"><option value="1">Fingerstyle</option><option value="0">Nur Melodie</option></select></label>
   <label>Länge
@@ -114,6 +114,7 @@ const CYC=[[[0,4,5,3],[0,5,3,4],[0,3,4,0],[0,3,0,4]],[[0,5,2,6],[0,6,5,4],[0,3,6
   [[0,6,3,0],[0,3,6,0],[0,3,0,6]],[[0,1,0,4],[0,1,4,0],[0,4,1,0]]];
 function makeProg(m,nBars,cyc){
   const CH=triadsOf(m),by=d=>CH.find(c=>c.deg===d);
+  if(!cyc&&STYLE_CYC[mood]&&STYLE_CYC[mood].every(by))cyc=STYLE_CYC[mood];
   if(!cyc){const opts=CYC[m].filter(c=>c.every(by));cyc=opts[Math.floor(Math.random()*opts.length)];}
   const pr=[];for(let b=0;b<nBars;b++)pr.push(by(cyc[b%4]));
   pr[nBars-1]=by(0);if(nBars>2)pr[nBars-2]=by(by(4)?4:3);
@@ -214,16 +215,22 @@ function bestOf(gen){let b=null,bs=-9;for(let i=0;i<TRIES;i++){const t=gen();con
 
 // ---------------------------------------------------------------- Zustand
 const $=id=>document.getElementById(id);
-const MODE_LABEL=['Dur','Moll','Dorisch','Mixolydisch','Lydisch'];
-const MODE_HINT=['Hell und klar.','Dunkel und ernst.','Moll mit hellerer Sexte – wehmütig, aber offen.','Dur mit tiefer Septime – locker, wie Folk und Rock.','Dur mit erhöhter Quarte – schwebend, verträumt.'];
-const MOODS=['ruhig','fröhlich','wehmütig','lebhaft'], TEMPO=[66,88,72,104];
+const MODE_LABEL=['Dur','Moll','Dorisch','Mixolydisch','Lydisch','Phrygisch','Lokrisch','Harm. Moll'];
+const MODE_HINT=['Hell und klar.','Dunkel und ernst.','Moll mit hellerer Sexte – wehmütig, aber offen.','Dur mit tiefer Septime – locker, wie Folk und Rock.','Dur mit erhöhter Quarte – schwebend, verträumt.','Moll mit kleiner Sekunde – düster, spanisch, metallisch.','Kleine Sekunde und verminderte Quinte – instabil, bedrohlich.','Moll mit erhöhter Septime – dramatisch, orientalisch.'];
+const MOODS=['ruhig','fröhlich','wehmütig','lebhaft','aggressiv','horror','episch','mystisch'], TEMPO=[66,88,72,104,150,58,90,68];
+// Neue Stimmungen/Tonarten sind Regelschichten über dem gelernten Modell: Das Netz komponiert in der nächstliegenden gelernten
+// Stimmung/Tonart (MM/MB), danach werden Tonleiter, Begleitung, Klang und Tempo der gewählten Stimmung angepasst.
+const MM=[0,1,2,3,3,2,0,0], MB=[0,1,2,3,4,1,1,1];
+const REMAP={5:{2:1},6:{2:1,7:6},7:{10:11}};
+const STYLE_INST={4:'dist',5:'ghost',6:'strings',7:'box'}, STYLE_MODE={4:1,5:6,6:1,7:2}, STYLE_CYC={4:[0,5,6,0],6:[0,5,2,6]};
+const rmp=(pc,m)=>{const r=REMAP[m];return r&&r[pc]!==undefined?r[pc]:pc;};
 let mode=0, mood=1, toks=[], playing=null;
 function chips(id,labels,get,set){
   const box=$(id);labels.forEach((l,i)=>{const b=document.createElement('button');b.textContent=l;
     b.onclick=()=>{set(i);refresh();compose();};box.appendChild(b);});
   return ()=>[...box.children].forEach((b,i)=>b.classList.toggle('on',get()===i));
 }
-const upMoods=chips('moods',MOODS.map(m=>m[0].toUpperCase()+m.slice(1)),()=>mood,i=>{mood=i;$('bpm').value=TEMPO[i];$('bpm').oninput();});
+const upMoods=chips('moods',MOODS.map(m=>m[0].toUpperCase()+m.slice(1)),()=>mood,i=>{mood=i;$('bpm').value=TEMPO[i];$('bpm').oninput();if(i>=4){$('inst').value=STYLE_INST[i];mode=STYLE_MODE[i];}else if(['dist','ghost','strings'].includes($('inst').value))$('inst').value='guitar';});
 const upModes=chips('modes',MODE_LABEL,()=>mode,i=>{mode=i;});
 function refresh(){upMoods();upModes();$('hint').textContent=MODE_LABEL[mode]+': '+MODE_HINT[mode];}
 const KEYS=['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
@@ -232,12 +239,21 @@ const shift=()=>{const k=+$('key').value;return k>6?k-12:k;};
 function notes(){let c=0;return toks.map(t=>{const n={p:pitchOf(t)+shift(),d:durOf(t),s:c};c+=n.d;return n;});}
 const temp=()=>+$('temp').value/100;
 function busy(f){const b=$('go');b.textContent='Komponiere …';setTimeout(()=>{try{f();}finally{b.textContent='Komponieren';}},20);}
+const tokOf=(p,d)=>(Math.min(Math.max(p,LOW),LOW+Math.floor(V/DURS.length)-1)-LOW)*DURS.length+DURS.indexOf(d);
+function finalize(t){                       // Tonleiter umbauen (Phrygisch/Lokrisch/Harm. Moll) und Begleit-Akkorde festlegen
+  const out=t.map(x=>{const p=pitchOf(x),pc=((p-60)%12+12)%12,n=rmp(pc,mode);return n===pc?x:tokOf(p+n-pc,durOf(x));});
+  out.prog=t.prog;out.cyc=t.cyc;
+  const nb=Math.round(out.reduce((s,x)=>s+durOf(x),0)/8);
+  if(mood===5){const H=[{root:0,t:3,f:7,sym:'m'},{root:1,t:4,f:7,sym:''},{root:0,t:3,f:7,sym:'m'},{root:6,t:3,f:6,sym:'°'}];
+    CHORDS=Array.from({length:nb},(_,b)=>b===nb-1?H[0]:H[b%4]);}
+  else CHORDS=(t.prog||[]).map(ch=>{const r=rmp(ch.root%12,mode),th=rmp((ch.root+ch.t)%12,mode),fi=rmp((ch.root+7)%12,mode),
+      tt=(th-r+12)%12,ff=(fi-r+12)%12;return {deg:ch.deg,root:r,t:tt,f:ff,minor:tt===3,sym:ff===6?'°':tt===3?'m':''};});
+  return out;
+}
 function compose(){
   stop();
   busy(()=>{
-    const seeds=W.seeds[W.modes[mode]][W.moods[mood]];
-    toks=bestOf(()=>composeForm(+$('bars').value,temp(),mode,mood));
-    CHORDS=toks.prog;
+    toks=finalize(bestOf(()=>composeForm(+$('bars').value,temp(),MB[mode],MM[mood])));
     draw();play();
   });
 }
@@ -255,7 +271,7 @@ function retro(){
   $('key').value=7;$('inst').value='synth';$('acc').value='0';$('bpm').value=80;$('bpm').oninput();
   refresh();draw();play();
 }
-function more(){if(!toks.length)return;stop();busy(()=>{const base=toks;toks=bestOf(()=>extend(base,+$('bars').value,temp(),mode,mood));CHORDS=toks.prog;draw();play();});}
+function more(){if(!toks.length)return;stop();busy(()=>{const base=toks;toks=finalize(bestOf(()=>extend(base,+$('bars').value,temp(),MB[mode],MM[mood])));draw();play();});}
 
 // ---------------------------------------------------------------- Begleitung (regelbasiert)
 // Je Takt wird der passendste Dreiklang der Tonart gewählt (Viterbi über übliche Akkordwechsel),
@@ -267,8 +283,17 @@ function accNotes(){
   CHORDS.forEach((ch,b)=>{
     const s0=b*8,rpc=(((ch.root+sh)%12)+12)%12;
     const B=40+(((rpc-40)%12)+12)%12;                  // Basston mit richtiger Tonhöhenklasse im Bereich E2..D#3
-    const c1=B+12,c2=c1+ch.t,c3=c1+7,B5=B+7,add=(p,s,d,w)=>out.push({p,s:s0+s,d,v:w});
-    if(mood===0){                                      // ruhig: Bass, dann Akkordtöne im Viertelschlag
+    const F5=ch.f||7,c1=B+12,c2=c1+ch.t,c3=c1+F5,B5=B+F5,add=(p,s,d,w)=>out.push({p,s:s0+s,d,v:w});
+    if(mood===4){                                      // aggressiv: Palm-Mute-Achtel und Powerchords
+      for(let k=0;k<8;k++)add(B,k,1,k%4===0?.95:.7);
+      [0,4].forEach(s=>{add(B5,s,2,.55);add(B+12,s,2,.55);});
+    }else if(mood===5){                                // horror: tiefer Bordun, Tritonus, klirrende kleine None
+      add(B,0,8,.9);add(c1+6,0,8,.3);add(c1+13,4,4,.22);
+    }else if(mood===6){                                // episch: Oktavbass, gehaltener Akkord, Quinte auf Zählzeit 3
+      add(B,0,8,.9);add(B+12,0,8,.45);add(c1,0,8,.28);add(c2,0,8,.28);add(c3,0,8,.28);add(B5,4,4,.45);
+    }else if(mood===7){                                // mystisch: Klangfläche mit zarten Glöckchen
+      add(B,0,8,.6);add(c1,0,8,.2);add(c2,0,8,.2);add(c3,0,8,.2);add(c3+12,2,2,.3);add(c2+12,6,2,.3);
+    }else if(mood===0){                                      // ruhig: Bass, dann Akkordtöne im Viertelschlag
       add(B,0,4,.9);add(c2,2,2,.5);add(c3,4,2,.5);add(c2,6,2,.5);
     }else if(mood===2){                                // wehmütig: gehaltener Bass, Finger steigen auf und ab
       add(B,0,8,.85);add(c1,1,2,.45);add(c2,3,2,.5);add(c3,5,2,.5);add(c2,7,1,.4);
@@ -280,7 +305,7 @@ function accNotes(){
   });
   return out;
 }
-const chordNames=()=>CHORDS.map(ch=>KEYS[(((ch.root+shift())%12)+12)%12]+(ch.minor?'m':''));
+const chordNames=()=>CHORDS.map(ch=>KEYS[(((ch.root+shift())%12)+12)%12]+(ch.sym!==undefined?ch.sym:ch.minor?'m':''));
 
 // ---------------------------------------------------------------- Piano-Roll
 const cv=$('roll'),cx=cv.getContext('2d'),PX=12,ROW=7;
@@ -324,6 +349,21 @@ function voice(ac,dest,t,dur,f,inst,vol=1){
     g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.36,t+.008);
     g.gain.exponentialRampToValueAtTime(.2,t+.14);g.gain.setValueAtTime(.2,Math.max(end-.06,t+.15));
     g.gain.linearRampToValueAtTime(0,end+.05);o.start(t);o.stop(end+.07);
+  }else if(inst==='dist'){
+    const ws=ac.createWaveShaper(),lp=ac.createBiquadFilter(),cv_=new Float32Array(512);for(let i=0;i<512;i++)cv_[i]=Math.tanh(5*(i/256-1));
+    ws.curve=cv_;lp.type='lowpass';lp.frequency.value=3000;lp.Q.value=.7;o.type='sawtooth';o.disconnect();o.connect(ws);ws.connect(lp);lp.connect(g);
+    const end=t+dur*.92;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.26,t+.003);
+    g.gain.exponentialRampToValueAtTime(.14,t+.1);g.gain.setValueAtTime(.14,Math.max(end-.03,t+.11));g.gain.linearRampToValueAtTime(0,end+.04);o.start(t);o.stop(end+.06);
+  }else if(inst==='strings'){
+    const o2=ac.createOscillator(),lp=ac.createBiquadFilter();o.type='sawtooth';o2.type='sawtooth';o2.frequency.value=f;o.detune.value=-8;o2.detune.value=8;
+    lp.type='lowpass';lp.frequency.value=Math.min(f*4,2600);o.disconnect();o.connect(lp);o2.connect(lp);lp.connect(g);
+    const end=t+dur,at=Math.min(.22,dur*.5);g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.18,t+at);
+    g.gain.setValueAtTime(.18,Math.max(end-.05,t+at));g.gain.linearRampToValueAtTime(0,end+.28);o.start(t);o2.start(t);o.stop(end+.3);o2.stop(end+.3);
+  }else if(inst==='ghost'){
+    const o2=ac.createOscillator(),lfo=ac.createOscillator(),lg=ac.createGain();o.type='sine';o2.type='triangle';o2.frequency.value=f;o2.detune.value=17;
+    lfo.frequency.value=5.5;lg.gain.value=35;lfo.connect(lg);lg.connect(o.detune);lg.connect(o2.detune);o2.connect(g);
+    const end=t+dur,at=Math.min(.15,dur*.4);g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.26,t+at);
+    g.gain.setValueAtTime(.26,Math.max(end-.05,t+at));g.gain.linearRampToValueAtTime(0,end+.5);o.start(t);o2.start(t);lfo.start(t);o.stop(end+.55);o2.stop(end+.55);lfo.stop(end+.55);
   }else if(inst==='guitar'){
     // gezupfte Saite: obertonreich, Tiefpass schließt sich schnell, natürliches Ausklingen
     o.setPeriodicWave(ac.createPeriodicWave(new Float32Array([0,1,.75,.55,.38,.25,.16,.1,.06]),new Float32Array(9)));
@@ -375,7 +415,7 @@ const NATURAL=new Set([0,2,4,5,7,9,11]);
 function engrave(){
   const ns=notes();if(!ns.length)return null;
   const cnt=nm=>ns.filter(n=>!NATURAL.has(((n.p%12)+12)%12)).length;
-  const names=cnt()<=0||true?(ns.filter(n=>FLAT[((n.p%12)+12)%12].length>1).length<=ns.filter(n=>SHARP[((n.p%12)+12)%12].length>1).length&&(mode===1||mode===2||mode===3)||[3,5,8,10].includes(((shift()%12)+12)%12)?FLAT:SHARP):SHARP;
+  const names=cnt()<=0||true?(ns.filter(n=>FLAT[((n.p%12)+12)%12].length>1).length<=ns.filter(n=>SHARP[((n.p%12)+12)%12].length>1).length&&(mode===1||mode===2||mode===3||mode>=5)||[3,5,8,10].includes(((shift()%12)+12)%12)?FLAT:SHARP):SHARP;
   const GL={C:0,D:1,E:2,F:3,G:4,A:5,B:6},VAL=[8,6,4,3,2,1];
   const pieces=[];                                   // geteilt an Taktgrenzen, in notierbare Werte
   for(const n of ns){let s=n.s,left=n.d,first=true;
@@ -449,7 +489,7 @@ function refreshSheet(){if(!$('sheetbox').hidden&&toks.length){drawSheet();$('ab
 function save(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
 function vlq(n){const b=[n&127];while((n>>=7)>0)b.unshift((n&127)|128);return b;}
 function midi(){
-  const prog={guitar:25,piano:0,flute:73,box:10}[$('inst').value],tpq=480,eighth=tpq/2,us=Math.round(60e6/+$('bpm').value);
+  const prog={guitar:25,dist:30,strings:48,ghost:53,piano:0,flute:73,box:10}[$('inst').value],tpq=480,eighth=tpq/2,us=Math.round(60e6/+$('bpm').value);
   const ev=[];
   for(const n of notes()){ev.push([n.s*eighth,1,0,n.p,90]);ev.push([(n.s+n.d)*eighth,0,0,n.p,0]);}
   for(const x of accNotes()){ev.push([x.s*eighth,1,1,x.p,Math.round(x.v*80)]);ev.push([(x.s+x.d)*eighth,0,1,x.p,0]);}
