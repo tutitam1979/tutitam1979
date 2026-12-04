@@ -119,7 +119,7 @@ function sample(toks, tl, total, temp, mode, mood){
   const bi=Math.min(Math.floor(cum/8),CUR.length-1),cf=chordFeat(CUR[bi],CUR[Math.min(bi+1,CUR.length-1)]);
   const lg=forward(ctx,lb,[mode,mood,cum%8,Math.floor(cum/8)%8],cf);
   const room=total-cum,n=toks.length,pp=n?pitchOf(toks[n-1]):-1,p2=n>1?pitchOf(toks[n-2]):-2;
-  const ch=CUR&&CUR[Math.floor(cum/8)],cs=ch?[ch.root%12,(ch.root+ch.t)%12,(ch.root+7)%12]:null,strong=W.NCF?0:cum%4===0?2.4:cum%2===0?.8:0;
+  const ch=CUR&&CUR[Math.floor(cum/8)],cs=ch?[ch.root%12,(ch.root+ch.t)%12,(ch.root+7)%12]:null,strong=W.NCF?(cum%4===0?1.0:0):cum%4===0?2.4:cum%2===0?.8:0;
   const z=[];
   for(let t=0;t<V;t++){
     const d=durOf(t);

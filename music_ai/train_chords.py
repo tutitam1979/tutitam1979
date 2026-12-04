@@ -325,7 +325,24 @@ def train(P, tr, va, steps, B=256, lr0=3e-3, lr1=1e-4):
     v = {k: np.zeros_like(x) for k, x in P.items()}
     best = (1e9, None)
     t0 = time.time()
-    for s in range(1, steps + 1):
+    s0 = 0
+    ck = os.path.join(HERE, "build", "ckpt_chords.npz")
+    TL = float(os.environ.get("TLIMIT", "0"))
+    if os.path.exists(ck):                                    # Fortsetzen
+        z = np.load(ck)
+        for k in P:
+            P[k][...] = z["P_" + k]
+            m[k][...] = z["m_" + k]
+            v[k][...] = z["v_" + k]
+        s0 = int(z["s"])
+        best = (float(z["bl"]), {k: z["B_" + k] for k in P})
+        print(f"Fortsetzung ab Schritt {s0}", flush=True)
+    for s in range(s0 + 1, steps + 1):
+        if TL and time.time() - t0 > TL:
+            np.savez(ck, s=s - 1, bl=best[0], **{"P_" + k: P[k] for k in P}, **{"m_" + k: m[k] for k in P},
+                     **{"v_" + k: v[k] for k in P}, **{"B_" + k: (best[1] or P)[k] for k in P})
+            print("Zwischenstand gesichert, bitte erneut starten", flush=True)
+            sys.exit(3)
         lr = lr1 + 0.5 * (lr0 - lr1) * (1 + np.cos(np.pi * s / steps))
         ix = rng.integers(0, len(X), B)
         xb, lb, cb, yb = X[ix], LB[ix], C[ix], Y[ix]
