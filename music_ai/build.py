@@ -11,15 +11,18 @@ tpl = open(os.path.join(HERE, "app_template.html"), encoding="utf-8").read()
 import collections
 _real = json.load(open(os.path.join(HERE, "data", "real_tunes.json")))
 _cnt = collections.Counter()
+_cnt6 = collections.Counter()
 for _t in _real:
+    _bl = _t.get("bl", 8)
     _cur, _cum = [], 0
     for _m, _d in _t["notes"]:
         _cur.append(_d); _cum += _d
-        if _cum % 8 == 0:
-            _cnt[",".join(map(str, _cur))] += 1
+        if _cum % _bl == 0:
+            (_cnt if _bl == 8 else _cnt6)[",".join(map(str, _cur))] += 1
             _cur = []
 _w = json.load(open(os.path.join(HERE, "build", "weights.json")))
 _w["rhy"] = sorted(k for k, v in _cnt.items() if v >= 5)
+_w["rhy6"] = sorted(k for k, v in _cnt6.items() if v >= 5)
 weights = json.dumps(_w, separators=(",", ":"))
 open(os.path.join(OUT, "index.html"), "w", encoding="utf-8").write(tpl.replace("__WEIGHTS__", weights))
 

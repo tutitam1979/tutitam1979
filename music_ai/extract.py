@@ -4,7 +4,7 @@
 Quellen: Volks- und Tanzmelodien (Ryan's Mammoth, O'Neill's, Essen, Aird's Airs, auch Sammelbände mit
 vielen Liedern pro Datei), Bach-Choräle, Renaissance (Palestrina, Monteverdi, Josquin, Trecento).
 Jede Melodie: oberste Stimme, auf Achtel quantisiert, Takte zu 8 Achteln (4/4, 2/4, 2/2; 4/2 wird
-halbiert), lange Pausen trennen Phrasen, lange Stücke werden in 16-Takte-Abschnitte geteilt,
+halbiert) oder zu 6 Achteln (3/4 und 6/8; Feld "meter"), lange Pausen trennen Phrasen, lange Stücke werden in 16-Takte-Abschnitte geteilt,
 Grundton = Schlusston, auf C transponiert.
 
 Benötigt music21:  python3 -m venv /tmp/m21env && /tmp/m21env/bin/pip install music21
@@ -40,16 +40,19 @@ def split_dur(d):
 
 
 def bar_scale(part):
-    """(Takt in Vierteln, Faktor Viertel -> Achtel) oder None, wenn die Taktart nicht passt."""
+    """(Takt in Vierteln, Faktor Viertel -> Achtel, Taktlänge in Achteln, Taktart 0=4/4 1=3/4 2=6/8) oder None."""
     tss = list(part.recurse().getElementsByClass(meter.TimeSignature))
     bars = {round(float(t.barDuration.quarterLength), 3) for t in tss}
     if len(bars) != 1:
         return None
     bar = bars.pop()
     if bar == 8.0:
-        return bar, 1          # 4/2: halbe Notenwerte, Takt = 8 Achtel
+        return bar, 1, 8, 0    # 4/2: halbe Notenwerte, Takt = 8 Achtel
     if bar in (4.0, 2.0):
-        return bar, 2
+        return bar, 2, 8, 0
+    if bar == 3.0:             # 3/4 oder 6/8: 6 Achtel pro Takt
+        den = {t.denominator for t in tss}
+        return bar, 2, 6, (2 if den == {8} else 1)
     return None
 
 
@@ -74,7 +77,7 @@ def melody_events(part, k):
     return out
 
 
-def tile(ev, start):
+def tile(ev, start, BL=8):
     """Zeit lückenlos mit Noten füllen ab Taktbeginn `start`; nur ganze Takte (Noten bleiben über Taktgrenzen ganz)."""
     ev = [[s - start, e - start, m] for s, e, m in ev if e - start > 0]
     ev = [[max(s, 0), e, m] for s, e, m in ev]
@@ -84,10 +87,10 @@ def tile(ev, start):
     if not ev:
         return []
     raw = ev[-1][1]
-    if raw % 8 and 8 - raw % 8 <= 4:        # verkürzter letzter Takt (Auftakt-Stücke): Schlusston verlängern
-        ev[-1][1] = raw + 8 - raw % 8
+    if raw % BL and BL - raw % BL <= BL // 2:        # verkürzter letzter Takt (Auftakt-Stücke): Schlusston verlängern
+        ev[-1][1] = raw + BL - raw % BL
         raw = ev[-1][1]
-    total = (raw // 8) * 8
+    total = (raw // BL) * BL
     notes = []
     for s, e, m in ev:
         e = min(e, total)
@@ -108,8 +111,8 @@ def detect_mode(notes):
     return best[1], best[0], last
 
 
-def finish(notes, src, thr):
-    if sum(d for _, d in notes) < 64:
+def finish(notes, src, thr, BL=8, meter_id=0):
+    if sum(d for _, d in notes) < 8 * BL:
         return None
     mode, frac, last = detect_mode(notes)
     if frac < thr:
@@ -126,7 +129,7 @@ def finish(notes, src, thr):
         med += 12
     if min(m for m, _ in notes) < 48 or max(m for m, _ in notes) > 84:
         return None
-    return dict(src=src, mode=mode, notes=notes)
+    return dict(src=src, mode=mode, notes=notes, bl=BL, meter=meter_id)
 
 
 def process(score, src):
@@ -142,7 +145,7 @@ def process(score, src):
     bs = bar_scale(part)
     if not bs:
         return [], "meter"
-    bar, k = bs
+    bar, k, BL, meter_id = bs
     ms = list(part.getElementsByClass("Measure"))
     start = 0
     if ms and ms[0].duration.quarterLength < bar - 0.01:
@@ -160,24 +163,24 @@ def process(score, src):
     out, why = [], "kurz"
     thr = THR.get(src, 0.97)
     for seg in segs:
-        g0 = max(start, start + ((seg[0][0] - start) // 8) * 8)
+        g0 = max(start, start + ((seg[0][0] - start) // BL) * BL)
         if seg[0][0] > g0:                       # Pause am Phrasenanfang: erste Note bis zum Taktbeginn verlängern
             seg[0] = [g0, seg[0][1], seg[0][2]]
-        notes = tile(seg, g0)
-        total = sum(d for _, d in notes) // 8
+        notes = tile(seg, g0, BL)
+        total = sum(d for _, d in notes) // BL
         chunks = [notes]
         if total > 24:                           # lange Stücke in 16-Takte-Abschnitte teilen
             chunks, c, cum = [], [], 0
             for m, d in notes:
                 c.append((m, d))
                 cum += d
-                if cum >= 128 and cum % 8 == 0:
+                if cum >= 16 * BL and cum % BL == 0:
                     chunks.append(c)
                     c, cum = [], 0
-            if c and sum(d for _, d in c) >= 64:
+            if c and sum(d for _, d in c) >= 8 * BL:
                 chunks.append(c)
         for ch in chunks:
-            r = finish(ch, src, thr)
+            r = finish(ch, src, thr, BL, meter_id)
             if r:
                 out.append(r)
             else:
@@ -237,6 +240,7 @@ def main():
     print("Melodien:", len(out), "| Töne:", sum(len(t["notes"]) for t in out))
     print("Quellen:", dict(collections.Counter(t["src"] for t in out)))
     print("Modi:", dict(collections.Counter(t["mode"] for t in out)))
+    print("Taktarten (0=4/4, 1=3/4, 2=6/8):", dict(collections.Counter(t["meter"] for t in out)))
     print(f"Fertig in {time.time() - t0:.0f}s")
 
 

@@ -57,6 +57,8 @@ canvas{display:block}
     <select id="inst"><option value="synth">Synth-Lead</option><option value="guitar">Gitarre</option><option value="dist">Verzerrte Gitarre</option><option value="strings">Streicher</option><option value="ghost">Gruselklang</option><option value="piano">Klavier</option><option value="flute">Flöte</option><option value="box">Spieluhr</option></select></label>
   <label>Begleitung
     <select id="acc"><option value="1">Fingerstyle</option><option value="0">Nur Melodie</option></select></label>
+  <label>Taktart
+    <select id="meter"><option value="0">4/4</option><option value="1">3/4 (Walzer)</option><option value="2">6/8 (Jig)</option></select></label>
   <label>Länge
     <select id="bars"><option value="8">8 Takte</option><option value="16" selected>16 Takte</option><option value="32">32 Takte</option></select></label>
   <label><span>Tempo: <span id="bpmv"></span> BPM</span>
@@ -80,9 +82,11 @@ canvas{display:block}
 const W = __WEIGHTS__;
 const {N, D, H, V, PAD, LOW, DURS, LAGS, DC} = W;
 const NCF = W.NCF||0;
-const IN = N*D + LAGS.length*D + 4*DC + NCF;
+const IN = N*D + LAGS.length*D + 5*DC + NCF;
+let meter=0;                                   // 0 = 4/4, 1 = 3/4, 2 = 6/8
+const BLS=W.BLS||[8,6,6], BL=()=>BLS[meter], METER_NAME=['4/4','3/4','6/8'];
 function f32(s){const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Float32Array(u.buffer);}
-const P={}; for(const k of ['E','Em','Eo','Ep','Eb','W1','b1','W2','b2'])P[k]=f32(W[k]);
+const P={}; for(const k of ['E','Em','Eo','Ep','Eb','Et','W1','b1','W2','b2'])P[k]=f32(W[k]);
 document.getElementById('np').textContent=Object.values(P).reduce((a,x)=>a+x.length,0).toLocaleString('de-DE');
 
 // ---------------------------------------------------------------- Netz
@@ -94,7 +98,7 @@ function forward(ctx, lb, c, cf){            // ctx: N Tokens, lb: Gedächtnis-T
   const put=(T,id,n)=>{for(let k=0;k<n;k++)x[o+k]=T[id*n+k];o+=n;};
   for(let i=0;i<N;i++)put(P.E,ctx[i],D);
   for(let i=0;i<LAGS.length;i++)put(P.E,lb[i],D);
-  put(P.Em,c[0],DC);put(P.Eo,c[1],DC);put(P.Ep,c[2],DC);put(P.Eb,c[3],DC);
+  put(P.Em,c[0],DC);put(P.Eo,c[1],DC);put(P.Ep,c[2],DC);put(P.Eb,c[3],DC);put(P.Et,c[4]||0,DC);
   if(NCF&&cf)for(let k=0;k<NCF;k++)x[o+k]=cf[k];
   const h=Float32Array.from(P.b1);
   for(let i=0;i<IN;i++){const xi=x[i];if(xi===0)continue;const r=i*H;for(let j=0;j<H;j++)h[j]+=xi*P.W1[r+j];}
@@ -124,11 +128,11 @@ let CUR=null,FINAL=0;
 function sample(toks, tl, total, temp, mode, mood){
   const cum=tl.length;
   const ctx=new Array(N).fill(PAD).concat(toks).slice(-N);
-  const lb=LAGS.map(L=>cum-L>=0?tl[cum-L]:PAD);
-  const bi=Math.min(Math.floor(cum/8),CUR.length-1),cf=chordFeat(CUR[bi],CUR[Math.min(bi+1,CUR.length-1)]);
-  const lg=forward(ctx,lb,[mode,mood,cum%8,Math.floor(cum/8)%8],cf);
+  const bl=BL(),lb=LAGS.map(L=>cum-L*bl>=0?tl[cum-L*bl]:PAD);
+  const bi=Math.min(Math.floor(cum/bl),CUR.length-1),cf=chordFeat(CUR[bi],CUR[Math.min(bi+1,CUR.length-1)]);
+  const lg=forward(ctx,lb,[mode,mood,cum%bl,Math.floor(cum/bl)%8,meter],cf);
   const room=total-cum,n=toks.length,pp=n?pitchOf(toks[n-1]):-1,p2=n>1?pitchOf(toks[n-2]):-2;
-  const ch=CUR&&CUR[Math.floor(cum/8)],cs=ch?[ch.root%12,(ch.root+ch.t)%12,(ch.root+7)%12]:null,strong=W.NCF?(cum%4===0?1.8:cum%2===0?.4:0):cum%4===0?2.4:cum%2===0?.8:0;
+  const ch=CUR&&CUR[Math.floor(cum/bl)],cs=ch?[ch.root%12,(ch.root+ch.t)%12,(ch.root+7)%12]:null,strong=cum%(bl/2)===0?1.8:cum%2===0?.4:0;
   const z=[];
   for(let t=0;t<V;t++){
     const d=durOf(t);
@@ -147,12 +151,12 @@ function sample(toks, tl, total, temp, mode, mood){
 // Liedform: Phrasen zu 4 Takten. A, dann A mit neuem Schluss, B als Kontrast, A zum Abschluss (bei 32 Takten zwei Durchgänge).
 // Wiederholte Phrasen werden aus den Noten der ersten kopiert (nur der Schluss wird neu gebildet) -> erkennbare Melodie.
 function composeForm(nBars,temp,mode,mood){
-  const seeds=W.seeds[W.modes[mode]][W.moods[mood]];
-  const toks=[],tl=[],starts=[],total=nBars*8;
+  const bl=BL(),seeds=W.seeds[meter][W.modes[mode]][W.moods[mood]];
+  const toks=[],tl=[],starts=[],total=nBars*bl;
   CUR=makeProg(mode,nBars);FINAL=total;
   // Auftakt-Takt passend zum ersten Akkord wählen: Anteil der betonten Töne, die Akkordtöne sind (und Start auf Akkordton)
   const c0=CUR[0],cs0=[c0.root%12,(c0.root+c0.t)%12,(c0.root+7)%12];
-  const fit=s=>{let c=0,h=0,n=0;for(const t of s){if(c%4===0){n++;if(cs0.includes(((pitchOf(t)-60)%12+12)%12))h++;}c+=durOf(t);}
+  const fit=s=>{let c=0,h=0,n=0;for(const t of s){if(c%(bl/2)===0){n++;if(cs0.includes(((pitchOf(t)-60)%12+12)%12))h++;}c+=durOf(t);}
     let rp=0;for(let i=1;i<s.length;i++)if(pitchOf(s[i])===pitchOf(s[i-1]))rp++;
     const dist=new Set(s.map(pitchOf)).size;
     return (n?h/n:0)+(cs0.includes(((pitchOf(s[0])-60)%12+12)%12)?.5:0)-.6*rp+.15*Math.min(dist,4)+Math.random()*.25;};
@@ -165,12 +169,12 @@ function composeForm(nBars,temp,mode,mood){
       if(starts[i]<src)continue;const d=durOf(toks[i]),off=starts[i]-src;
       if(off>=len||off+d>len)break;if(dst+off!==tl.length)continue;push(toks[i]);}
   };
-  const nPh=Math.max(1,Math.floor(total/32));
-  const plan=nPh===1?[['g']]:nPh===2?[['g'],['c',0,24]]:nPh===4?[['g'],['c',0,24],['g'],['c',0,16]]:
-    [['g'],['c',0,24],['g'],['c',0,16],['g'],['c',2,24],['g'],['c',0,16]];
+  const PH=4*bl,nPh=Math.max(1,Math.floor(total/PH)),L3=3*bl,L2=2*bl;
+  const plan=nPh===1?[['g']]:nPh===2?[['g'],['c',0,L3]]:nPh===4?[['g'],['c',0,L3],['g'],['c',0,L2]]:
+    [['g'],['c',0,L3],['g'],['c',0,L2],['g'],['c',2,L3],['g'],['c',0,L2]];
   for(let i=0;i<nPh;i++){
-    const s=i*32,e=(i===nPh-1)?total:s+32,p=plan[i];
-    if(p[0]==='c'){const snap=toks.slice(),before=tl.length;copy(p[1]*32,s,p[2]);}
+    const s=i*PH,e=(i===nPh-1)?total:s+PH,p=plan[i];
+    if(p[0]==='c')copy(p[1]*PH,s,p[2]);
     gen(e);
   }
   const out=toks;out.prog=CUR;out.cyc=CUR.cyc;return out;
@@ -178,8 +182,8 @@ function composeForm(nBars,temp,mode,mood){
 function extend(toks, bars, temp, mode, mood){
   toks=toks.slice();
   const tl=[]; toks.forEach(t=>{for(let k=0;k<durOf(t);k++)tl.push(t);});
-  const total=Math.ceil(tl.length/8)*8+bars*8;
-  CUR=makeProg(mode,total/8,toks.cyc);FINAL=total;
+  const bl=BL(),total=Math.ceil(tl.length/bl)*bl+bars*bl;
+  CUR=makeProg(mode,total/bl,toks.cyc);FINAL=total;
   while(tl.length<total){const t=sample(toks,tl,total,temp,mode,mood);toks.push(t);for(let k=0;k<durOf(t);k++)tl.push(t);}
   toks.prog=CUR;toks.cyc=CUR.cyc;return toks;
 }
@@ -187,7 +191,7 @@ function extend(toks, bars, temp, mode, mood){
 // ---------------------------------------------------------------- Prüfer
 // Misst typische Fehler (ungelöste Sprünge, Tonumfang, Zickzack, Tonwiederholungen, ungewöhnliche Rhythmen,
 // fehlende Wiederholung, Schluss). Note 1 = fehlerfrei. Die App erzeugt mehrere Melodien und nimmt die beste.
-const VOC=new Set(W.rhy);
+const VOC=new Set(W.rhy),VOC6=new Set(W.rhy6||[]);
 function scoreTune(t){
   const ps=t.map(pitchOf), ds=t.map(durOf), iv=[];
   for(let i=1;i<ps.length;i++)iv.push(ps[i]-ps[i-1]);
@@ -202,15 +206,15 @@ function scoreTune(t){
   const vari=new Set(ps.map(p=>p%12)).size;
   const tl=[];t.forEach(k=>{for(let j=0;j<durOf(k);j++)tl.push(k);});
   let cum=0,m=0,n=0;
-  t.forEach((k,i)=>{if(cum>=16){n++;if(pitchOf(tl[cum-16])===ps[i])m++;}cum+=ds[i];});
+  const bl=BL();t.forEach((k,i)=>{if(cum>=2*bl){n++;if(pitchOf(tl[cum-2*bl])===ps[i])m++;}cum+=ds[i];});
   const rep=m/Math.max(n,1);
   let bars=0,okb=0,cur=[];cum=0;
-  for(const d of ds){cur.push(d);cum+=d;if(cum%8===0){bars++;if(VOC.has(cur.join(',')))okb++;cur=[];}}
+  const voc=bl===8?VOC:VOC6;for(const d of ds){cur.push(d);cum+=d;if(cum%bl===0){bars++;if(voc.has(cur.join(',')))okb++;cur=[];}}
   const rhy=okb/Math.max(bars,1);
   return 1-(0.25*unrec+3*huge+0.05*Math.max(0,rng-14)+0.1*Math.max(0,best-3)+0.05*Math.max(0,zbest-6)
     +0.3*(1-rhy)+(endOk?0:0.2)+(vari<5?0.1:0)+0.15*Math.max(0,0.2-rep)/0.2);
 }
-const TRIES=8; let lastScore=null;
+const TRIES=5; let lastScore=null;
 function bestOf(gen){let b=null,bs=-9;for(let i=0;i<TRIES;i++){const t=gen();const s=scoreTune(t);if(s>bs){bs=s;b=t;}}lastScore=bs;return b;}
 
 // ---------------------------------------------------------------- Zustand
@@ -242,21 +246,21 @@ function busy(f){const b=$('go');b.textContent='Komponiere …';setTimeout(()=>{
 const tokOf=(p,d)=>(Math.min(Math.max(p,LOW),LOW+Math.floor(V/DURS.length)-1)-LOW)*DURS.length+DURS.indexOf(d);
 // Horror-Melodie: langsam, wenige lange Töne, Halbtonschritte und Tritonus um den Grundton, kein hüpfender Rhythmus.
 function horrorTune(nBars){
-  const R=a=>a[Math.floor(Math.random()*a.length)],RH=[[8],[8],[4,4],[6,2],[4,2,2],[2,2,4]];
+  const R=a=>a[Math.floor(Math.random()*a.length)],RH=BL()===8?[[8],[8],[4,4],[6,2],[4,2,2],[2,2,4]]:[[6],[6],[3,3],[4,2],[2,2,2],[2,4]];
   const bar=(p,first)=>{const r=R(RH),o=[];r.forEach((d,i)=>{if(!(first&&i===0))p=Math.min(66,Math.max(56,p+R([1,-1,1,-1,2,-2,1,-1,6,-6,3])));o.push([p,d]);});return o;};
   const phrase=st=>{const b=[];let p=st;for(let i=0;i<4;i++){const x=bar(p,i===0);b.push(x);p=x[x.length-1][0];}return b;};
   const A=phrase(60),B=phrase(66),bars=[];
   const ph=[A,A.slice(0,3).concat(phrase(60).slice(3)),B,A];
   for(let i=0;i<nBars/4;i++)ph[i%4].forEach(x=>bars.push(x));
-  bars[nBars-2]=[[62,4],[61,4]];bars[nBars-1]=[[60,8]];                           // fallender Halbton-Schluss auf den Grundton
+  bars[nBars-2]=[[62,BL()/2],[61,BL()/2]];bars[nBars-1]=[[60,BL()]];                           // fallender Halbton-Schluss auf den Grundton
   const out=[];bars.slice(0,nBars).forEach(b=>b.forEach(([p,d])=>out.push(tokOf(p,d))));return out;
 }
 function finalize(t){
-  if(mood===5){const nb=Math.round(t.reduce((s,x)=>s+durOf(x),0)/8),H=[{root:0,t:3,f:7,sym:'m'},{root:1,t:4,f:7,sym:''},{root:0,t:3,f:7,sym:'m'},{root:6,t:3,f:6,sym:'°'}];
+  if(mood===5){const nb=Math.round(t.reduce((s,x)=>s+durOf(x),0)/BL()),H=[{root:0,t:3,f:7,sym:'m'},{root:1,t:4,f:7,sym:''},{root:0,t:3,f:7,sym:'m'},{root:6,t:3,f:6,sym:'°'}];
     CHORDS=Array.from({length:nb},(_,b)=>b===nb-1?H[0]:H[b%4]);return t;}                       // Tonleiter umbauen (Phrygisch/Lokrisch/Harm. Moll) und Begleit-Akkorde festlegen
   const out=t.map(x=>{const p=pitchOf(x),pc=((p-60)%12+12)%12,n=rmp(pc,mode);return n===pc?x:tokOf(p+n-pc,durOf(x));});
   out.prog=t.prog;out.cyc=t.cyc;
-  const nb=Math.round(out.reduce((s,x)=>s+durOf(x),0)/8);
+  const nb=Math.round(out.reduce((s,x)=>s+durOf(x),0)/BL());
   if(mood===5){const H=[{root:0,t:3,f:7,sym:'m'},{root:1,t:4,f:7,sym:''},{root:0,t:3,f:7,sym:'m'},{root:6,t:3,f:6,sym:'°'}];
     CHORDS=Array.from({length:nb},(_,b)=>b===nb-1?H[0]:H[b%4]);}
   else CHORDS=(t.prog||[]).map(ch=>{const r=rmp(ch.root%12,mode),th=rmp((ch.root+ch.t)%12,mode),fi=rmp((ch.root+7)%12,mode),
@@ -281,7 +285,7 @@ function retro(){
   const B=[pick([[-2,0,2,3],[0,2,3,5]]),pick([[5,7,8,10],[3,5,7,8]]),pick([[12,10,8,7],[10,12,10,8]]),[5,3,0]];
   const bars=A.concat(B),out=[];
   for(let rep=0;rep<2;rep++)bars.forEach(b=>b.forEach((d,i)=>{const half=b.length===3&&i===2;out.push((60+d-LOW)*DURS.length+DURS.indexOf(half?4:2));}));
-  toks=out;CHORDS=[];mode=1;mood=2;
+  toks=out;CHORDS=[];mode=1;mood=2;meter=0;$('meter').value='0';
   $('key').value=7;$('inst').value='synth';$('acc').value='0';$('bpm').value=80;$('bpm').oninput();
   refresh();draw();play();
 }
@@ -295,10 +299,19 @@ function accNotes(){
   if($('acc').value==='0'||!CHORDS.length)return [];
   const sh=shift(),out=[];
   CHORDS.forEach((ch,b)=>{
-    const s0=b*8,rpc=(((ch.root+sh)%12)+12)%12;
+    const BLn=BL(),s0=b*BLn,rpc=(((ch.root+sh)%12)+12)%12;
     const B=40+(((rpc-40)%12)+12)%12;                  // Basston mit richtiger Tonhöhenklasse im Bereich E2..D#3
     const F5=ch.f||7,c1=B+12,c2=c1+ch.t,c3=c1+F5,B5=B+F5,add=(p,s,d,w)=>out.push({p,s:s0+s,d,v:w});
-    if(mood===4){                                      // aggressiv: Palm-Mute-Achtel und Powerchords
+    if(BLn===6){                                       // Dreiertakt (3/4 und 6/8): 6 Achtel pro Takt
+      if(mood===4){for(let k=0;k<6;k++)add(B,k,1,k%3===0?.95:.7);[0,3].forEach(s=>{add(B5,s,2,.55);add(B+12,s,2,.55);});}
+      else if(mood===5){add(B,0,6,.8);add(c1+6,0,6,.22);[0,1,3,4].forEach((s,k)=>out.push({p:B,s:s0+s,d:1,v:k%2?.55:.9,i:'thump'}));if(b%4===3)out.push({p:B+37,s:s0+4,d:2,v:.4});}
+      else if(mood===6){add(B,0,6,.9);add(B+12,0,6,.45);add(c1,0,6,.28);add(c2,0,6,.28);add(c3,0,6,.28);add(B5,3,3,.45);}
+      else if(mood===7){add(B,0,6,.6);add(c1,0,6,.2);add(c2,0,6,.2);add(c3,0,6,.2);add(c3+12,2,2,.3);add(c2+12,4,2,.3);}
+      else if(mood===0){add(B,0,6,.9);add(c2,2,2,.5);add(c3,4,2,.5);}
+      else if(mood===2){add(B,0,6,.85);[c1,c2,c3,c2,c1].forEach((p,k)=>add(p,k+1,1,.45));}
+      else if(mood===1){add(B,0,2,.85);add(c2,2,2,.5);add(c3,4,2,.5);}
+      else{add(B,0,1,.9);add(c2,2,1,.45);add(c3,2,1,.45);add(B5,3,1,.7);add(c2,4,1,.45);add(c3,4,1,.45);}
+    }else if(mood===4){                                // aggressiv: Palm-Mute-Achtel und Powerchords
       for(let k=0;k<8;k++)add(B,k,1,k%4===0?.95:.7);
       [0,4].forEach(s=>{add(B5,s,2,.55);add(B+12,s,2,.55);});
     }else if(mood===5){                                // horror: tiefer Bordun, Tritonus, klirrende kleine None
@@ -335,7 +348,7 @@ function draw(pos){
   cv.width=w*dpr;cv.height=h*dpr;cv.style.width=w+'px';cv.style.height=h+'px';
   cx.setTransform(dpr,0,0,dpr,0,0);
   cx.fillStyle='#120a26';cx.fillRect(0,0,w,h);
-  cx.fillStyle='#2a1d52';for(let b=0;b<=len;b+=8)cx.fillRect(b*PX,0,b%64===0?2:1,h);
+  cx.fillStyle='#2a1d52';for(let b=0;b<=len;b+=BL())cx.fillRect(b*PX,0,b%(8*BL())===0?2:1,h);
   cx.fillStyle='rgba(38,166,154,.55)';
   for(const n of ac)cx.fillRect(n.s*PX+1,(hi-n.p)*ROW,n.d*PX-2,ROW-1);
   for(const n of ns){
@@ -347,7 +360,7 @@ function draw(pos){
     const box=$('rollbox');if(pos*PX>box.scrollLeft+box.clientWidth*.7||pos*PX<box.scrollLeft)box.scrollLeft=pos*PX-box.clientWidth*.3;}
   if(pos===undefined&&typeof refreshSheet==='function')refreshSheet();
   if(pos===undefined)$('chords').textContent=CHORDS.length&&$('acc').value==='1'?'Akkorde: '+chordNames().join(' · '):'';
-  $('info').textContent=`${toks.length} Noten · ${Math.round(len/8)} Takte · ${KEYS[(shift()+12)%12]}-${MODE_LABEL[mode]} · ${MOODS[mood]}${lastScore!==null?` · Prüfnote ${lastScore.toFixed(2)} (beste von ${TRIES})`:''}`;
+  $('info').textContent=`${toks.length} Noten · ${Math.round(len/BL())} Takte (${METER_NAME[meter]}) · ${KEYS[(shift()+12)%12]}-${MODE_LABEL[mode]} · ${MOODS[mood]}${lastScore!==null?` · Prüfnote ${lastScore.toFixed(2)} (beste von ${TRIES})`:''}`;
 }
 
 // ---------------------------------------------------------------- Klang
@@ -444,11 +457,11 @@ function engrave(){
   const GL={C:0,D:1,E:2,F:3,G:4,A:5,B:6},VAL=[8,6,4,3,2,1];
   const pieces=[];                                   // geteilt an Taktgrenzen, in notierbare Werte
   for(const n of ns){let s=n.s,left=n.d,first=true;
-    while(left>0){let room=8-(s%8),len=Math.min(left,room);
+    while(left>0){let room=BL()-(s%BL()),len=Math.min(left,room);
       while(len>0){const v=VAL.find(x=>x<=len);pieces.push({p:n.p,s,d:v,tieIn:!first});s+=v;len-=v;left-=v;first=false;}}}
   pieces.forEach((q,i)=>{q.tie=i+1<pieces.length&&pieces[i+1].tieIn;});
   let bar=-1,state={};
-  for(const q of pieces){const b=Math.floor(q.s/8);if(b!==bar){bar=b;state={};}
+  for(const q of pieces){const b=Math.floor(q.s/BL());if(b!==bar){bar=b;state={};}
     const nm=names[((q.p%12)+12)%12],L=nm[0],acc=nm.length>1?(nm[1]==='#'?'#':'b'):'';
     q.letter=L;q.acc=acc;q.oct=Math.floor(q.p/12)-1;q.step=q.oct*7+GL[L];
     const cur=state[q.step]||'';q.show=cur===acc?'':(acc||'n');state[q.step]=acc;}
@@ -457,9 +470,9 @@ function engrave(){
 function abcText(){
   const pc=engrave();if(!pc)return '';
   const tonic=KEYS[((shift()%12)+12)%12],ch=chordNames();
-  let o=`X:1\nT:Musik-KI (${tonic}-${MODE_LABEL[mode]}, ${MOODS[mood]})\nM:4/4\nL:1/8\nQ:1/4=${$('bpm').value}\nK:C\n% Tonart ${tonic} ${MODE_LABEL[mode]}; alle Vorzeichen stehen direkt an den Noten\n`;
+  let o=`X:1\nT:Musik-KI (${tonic}-${MODE_LABEL[mode]}, ${MOODS[mood]})\nM:${METER_NAME[meter]}\nL:1/8\nQ:1/4=${$('bpm').value}\nK:C\n% Tonart ${tonic} ${MODE_LABEL[mode]}; alle Vorzeichen stehen direkt an den Noten\n`;
   let bar=-1,line='';
-  pc.forEach(q=>{const b=Math.floor(q.s/8);
+  pc.forEach(q=>{const b=Math.floor(q.s/BL());
     if(b!==bar){if(bar>=0)line+=' | ';if(bar>=0&&b%4===0){o+=line+'\n';line='';}bar=b;if(ch[b])line+=`"${ch[b]}"`;}
     let n=(q.show==='#'?'^':q.show==='b'?'_':q.show==='n'?'=':'')+q.letter;
     if(q.oct>=5){n=n.slice(0,-1)+q.letter.toLowerCase()+"'".repeat(q.oct-5);}else if(q.oct<=3)n+=','.repeat(4-q.oct);
@@ -469,11 +482,11 @@ function abcText(){
 function drawSheet(full){
   const pc=engrave();if(!pc)return;
   const avail=Math.max(300,Math.floor($('sheetscroll').clientWidth||360)),W_=full?900:Math.min(900,avail),PER=W_<600?2:4;
-  const cv=$('sheetc'),S=2,SP=9,LEFT=70,RIGHT=14,LH=170,nb=Math.ceil(pc[pc.length-1].s/8+.001),lines=Math.ceil(nb/PER);
+  const cv=$('sheetc'),S=2,SP=9,LEFT=70,RIGHT=14,LH=170,nb=Math.ceil(pc[pc.length-1].s/BL()+.001),lines=Math.ceil(nb/PER);
   cv.width=W_*S;cv.height=(lines*LH+40)*S;cv.style.width=W_+'px';cv.style.height=(lines*LH+40)+'px';cv.style.maxWidth='none';
   const x=cv.getContext('2d');x.scale(S,S);x.fillStyle='#fffdf7';x.fillRect(0,0,W_,lines*LH+40);
-  const tonic=KEYS[((shift()%12)+12)%12];x.fillStyle='#222';x.font='bold 15px sans-serif';x.fillText(`Musik-KI · ${tonic}-${MODE_LABEL[mode]} · ${MOODS[mood]} · ${$('bpm').value} BPM`,14,22);
-  const bw=(W_-LEFT-RIGHT)/PER,ex=(bw-14)/8.4,ch=chordNames();
+  const tonic=KEYS[((shift()%12)+12)%12];x.fillStyle='#222';x.font='bold 15px sans-serif';x.fillText(`Musik-KI · ${tonic}-${MODE_LABEL[mode]} · ${MOODS[mood]} · ${METER_NAME[meter]} · ${$('bpm').value} BPM`,14,22);
+  const bw=(W_-LEFT-RIGHT)/PER,ex=(bw-14)/(BL()+.4),ch=chordNames();
   const top=l=>40+l*LH+50, yOf=(l,step)=>top(l)+4*SP-(step-30)*SP/2;     // untere Linie = E4
   for(let l=0;l<lines;l++){
     const t=top(l);x.strokeStyle='#222';x.lineWidth=1;
@@ -483,7 +496,7 @@ function drawSheet(full){
     x.font='11px sans-serif';x.fillStyle='#888';x.fillText(String(l*PER+1),16,t-8);
   }
   const pos=new Map();
-  pc.forEach(q=>{const b=Math.floor(q.s/8),l=Math.floor(b/PER),cx=LEFT+(b%PER)*bw+8+(q.s%8)*ex+4,cy=yOf(l,q.step);pos.set(q,{cx,cy,l});
+  pc.forEach(q=>{const b=Math.floor(q.s/BL()),l=Math.floor(b/PER),cx=LEFT+(b%PER)*bw+8+(q.s%BL())*ex+4,cy=yOf(l,q.step);pos.set(q,{cx,cy,l});
     x.strokeStyle='#222';x.fillStyle='#111';x.lineWidth=1;
     const t=top(l);
     for(let ly=t-SP;cy<=ly+1;ly-=SP){x.beginPath();x.moveTo(cx-8,ly);x.lineTo(cx+8,ly);x.stroke();}          // Hilfslinien oben
@@ -519,7 +532,8 @@ function midi(){
   for(const n of notes()){ev.push([n.s*eighth,1,0,n.p,90]);ev.push([(n.s+n.d)*eighth,0,0,n.p,0]);}
   for(const x of accNotes()){ev.push([x.s*eighth,1,1,x.p,Math.round(x.v*80)]);ev.push([(x.s+x.d)*eighth,0,1,x.p,0]);}
   ev.sort((p,q)=>p[0]-q[0]||p[1]-q[1]);                    // gleiche Zeit: erst Ende, dann Anfang
-  const tr=[0,255,81,3,us>>16&255,us>>8&255,us&255, 0,0xC0,prog, 0,0xC1,prog];
+  const ts=[[4,2,24,8],[3,2,24,8],[6,3,36,8]][meter];
+  const tr=[0,255,81,3,us>>16&255,us>>8&255,us&255, 0,255,88,4,...ts, 0,0xC0,prog, 0,0xC1,prog];
   let last=0;
   for(const [t,on,ch,p,v] of ev){tr.push(...vlq(t-last),(on?0x90:0x80)|ch,p,v);last=t;}
   tr.push(0,255,47,0);
@@ -542,6 +556,7 @@ async function wav(){
 // ---------------------------------------------------------------- UI
 $('go').onclick=compose;$('play').onclick=play;$('more').onclick=more;$('retro').onclick=retro;$('midi').onclick=()=>toks.length&&midi();$('wav').onclick=wav;
 $('key').onchange=()=>{draw();};
+$('meter').onchange=()=>{meter=+$('meter').value;compose();};
 $('acc').onchange=()=>{if(playing){stop();play();}draw();};
 $('inst').onchange=()=>{if(playing){stop();play();}};
 $('bpm').oninput=()=>{$('bpmv').textContent=$('bpm').value;};
