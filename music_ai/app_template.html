@@ -266,7 +266,7 @@ function accNotes(){
   const sh=shift(),out=[];
   CHORDS.forEach((ch,b)=>{
     const s0=b*8,rpc=(((ch.root+sh)%12)+12)%12;
-    let B=40+rpc;if(B>51)B-=12;
+    const B=40+(((rpc-40)%12)+12)%12;                  // Basston mit richtiger Tonhöhenklasse im Bereich E2..D#3
     const c1=B+12,c2=c1+ch.t,c3=c1+7,B5=B+7,add=(p,s,d,w)=>out.push({p,s:s0+s,d,v:w});
     if(mood===0){                                      // ruhig: Bass, dann Akkordtöne im Viertelschlag
       add(B,0,4,.9);add(c2,2,2,.5);add(c3,4,2,.5);add(c2,6,2,.5);
