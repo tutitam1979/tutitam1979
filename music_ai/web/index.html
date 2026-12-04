@@ -401,13 +401,14 @@ function abcText(){
     line+=n+(q.d>1?q.d:'')+(q.tie?'-':'')+' ';});
   return o+line.trim()+' |]\n';
 }
-function drawSheet(){
+function drawSheet(full){
   const pc=engrave();if(!pc)return;
-  const cv=$('sheetc'),S=2,W_=900,SP=9,PER=4,LEFT=70,RIGHT=14,LH=170,nb=Math.ceil(pc[pc.length-1].s/8+.001),lines=Math.ceil(nb/PER);
-  cv.width=W_*S;cv.height=(lines*LH+40)*S;cv.style.width=W_+'px';cv.style.height=(lines*LH+40)+'px';
+  const avail=Math.max(300,Math.floor($('sheetscroll').clientWidth||360)),W_=full?900:Math.min(900,avail),PER=W_<600?2:4;
+  const cv=$('sheetc'),S=2,SP=9,LEFT=70,RIGHT=14,LH=170,nb=Math.ceil(pc[pc.length-1].s/8+.001),lines=Math.ceil(nb/PER);
+  cv.width=W_*S;cv.height=(lines*LH+40)*S;cv.style.width=W_+'px';cv.style.height=(lines*LH+40)+'px';cv.style.maxWidth='none';
   const x=cv.getContext('2d');x.scale(S,S);x.fillStyle='#fffdf7';x.fillRect(0,0,W_,lines*LH+40);
   const tonic=KEYS[((shift()%12)+12)%12];x.fillStyle='#222';x.font='bold 15px sans-serif';x.fillText(`Musik-KI · ${tonic}-${MODE_LABEL[mode]} · ${MOODS[mood]} · ${$('bpm').value} BPM`,14,22);
-  const bw=(W_-LEFT-RIGHT)/PER,ex=bw/8.6,ch=chordNames();
+  const bw=(W_-LEFT-RIGHT)/PER,ex=(bw-14)/8.4,ch=chordNames();
   const top=l=>40+l*LH+50, yOf=(l,step)=>top(l)+4*SP-(step-30)*SP/2;     // untere Linie = E4
   for(let l=0;l<lines;l++){
     const t=top(l);x.strokeStyle='#222';x.lineWidth=1;
@@ -439,7 +440,7 @@ function drawSheet(){
 }
 $('sheet').onclick=()=>{if(!toks.length)return;const box=$('sheetbox');box.hidden=!box.hidden;if(!box.hidden){drawSheet();$('abc').value=abcText();}
   $('sheet').textContent=box.hidden?'Notenblatt anzeigen':'Notenblatt ausblenden';};
-$('png').onclick=()=>{drawSheet();$('sheetc').toBlob(b=>save('notenblatt.png',b));};
+$('png').onclick=()=>{drawSheet(true);$('sheetc').toBlob(b=>{save('notenblatt.png',b);drawSheet();});};
 $('abccp').onclick=()=>{const t=abcText();$('abc').value=t;$('abc').select();
   try{navigator.clipboard.writeText(t).catch(()=>document.execCommand('copy'));}catch(e){document.execCommand('copy');}
   $('abccp').textContent='Kopiert ✓';setTimeout(()=>$('abccp').textContent='Noten kopieren (ABC)',1800);};
