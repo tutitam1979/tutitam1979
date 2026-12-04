@@ -27,6 +27,8 @@ label{display:flex;flex-direction:column;font-size:13px;color:#a99ccf;gap:4px}
 input[type=range]{width:100%}
 #rollbox{overflow-x:auto;background:#120a26;border-radius:12px;margin:10px 0}
 canvas{display:block}
+#sheetscroll{overflow-x:auto;background:#fffdf7;border-radius:12px;margin:10px 0}
+#abc{width:100%;box-sizing:border-box;background:#120a26;color:#d9ceff;border:0;border-radius:10px;padding:10px;font:12px monospace;margin-top:8px}
 #info{font-size:13px;color:#a99ccf;margin-top:8px}
 </style>
 </head>
@@ -65,6 +67,12 @@ canvas{display:block}
 <div class="row">
   <button id="midi">MIDI speichern</button>
   <button id="wav">WAV speichern</button>
+</div>
+<div class="row"><button id="sheet">Notenblatt anzeigen</button></div>
+<div id="sheetbox" hidden>
+  <div id="sheetscroll"><canvas id="sheetc"></canvas></div>
+  <div class="row"><button id="png">Notenblatt als Bild</button><button id="abccp">Noten kopieren (ABC)</button></div>
+  <textarea id="abc" readonly rows="7"></textarea>
 </div>
 <div id="info"></div>
 
@@ -288,6 +296,7 @@ function draw(pos){
   }
   if(pos!==undefined){cx.fillStyle='#fff';cx.fillRect(pos*PX,0,1.5,h);
     const box=$('rollbox');if(pos*PX>box.scrollLeft+box.clientWidth*.7||pos*PX<box.scrollLeft)box.scrollLeft=pos*PX-box.clientWidth*.3;}
+  if(pos===undefined&&typeof refreshSheet==='function')refreshSheet();
   if(pos===undefined)$('chords').textContent=CHORDS.length&&$('acc').value==='1'?'Akkorde: '+chordNames().join(' · '):'';
   $('info').textContent=`${toks.length} Noten · ${Math.round(len/8)} Takte · ${KEYS[(shift()+12)%12]}-${MODE_LABEL[mode]} · ${MOODS[mood]}${lastScore!==null?` · Prüfnote ${lastScore.toFixed(2)} (beste von ${TRIES})`:''}`;
 }
@@ -351,6 +360,84 @@ function play(){
 function stop(){if(playing){playing.bus.gain.value=0;playing.bus.disconnect();playing=null;}$('play').textContent='▶ Abspielen';}
 
 // ---------------------------------------------------------------- Export
+// ---------------------------------------------------------------- Notenblatt + ABC-Text
+// Notenschrift (Violinschlüssel) wird auf ein Canvas gezeichnet; derselbe Notensatz gibt auch ABC-Text aus,
+// den man kopieren und weitergeben kann. Töne über Taktgrenzen werden geteilt und mit Haltebogen verbunden.
+const SHARP=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'],FLAT=['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
+const NATURAL=new Set([0,2,4,5,7,9,11]);
+function engrave(){
+  const ns=notes();if(!ns.length)return null;
+  const cnt=nm=>ns.filter(n=>!NATURAL.has(((n.p%12)+12)%12)).length;
+  const names=cnt()<=0||true?(ns.filter(n=>FLAT[((n.p%12)+12)%12].length>1).length<=ns.filter(n=>SHARP[((n.p%12)+12)%12].length>1).length&&(mode===1||mode===2||mode===3)||[3,5,8,10].includes(((shift()%12)+12)%12)?FLAT:SHARP):SHARP;
+  const GL={C:0,D:1,E:2,F:3,G:4,A:5,B:6},VAL=[8,6,4,3,2,1];
+  const pieces=[];                                   // geteilt an Taktgrenzen, in notierbare Werte
+  for(const n of ns){let s=n.s,left=n.d,first=true;
+    while(left>0){let room=8-(s%8),len=Math.min(left,room);
+      while(len>0){const v=VAL.find(x=>x<=len);pieces.push({p:n.p,s,d:v,tieIn:!first});s+=v;len-=v;left-=v;first=false;}}}
+  pieces.forEach((q,i)=>{q.tie=i+1<pieces.length&&pieces[i+1].tieIn;});
+  let bar=-1,state={};
+  for(const q of pieces){const b=Math.floor(q.s/8);if(b!==bar){bar=b;state={};}
+    const nm=names[((q.p%12)+12)%12],L=nm[0],acc=nm.length>1?(nm[1]==='#'?'#':'b'):'';
+    q.letter=L;q.acc=acc;q.oct=Math.floor(q.p/12)-1;q.step=q.oct*7+GL[L];
+    const cur=state[q.step]||'';q.show=cur===acc?'':(acc||'n');state[q.step]=acc;}
+  return pieces;
+}
+function abcText(){
+  const pc=engrave();if(!pc)return '';
+  const tonic=KEYS[((shift()%12)+12)%12],ch=chordNames();
+  let o=`X:1\nT:Musik-KI (${tonic}-${MODE_LABEL[mode]}, ${MOODS[mood]})\nM:4/4\nL:1/8\nQ:1/4=${$('bpm').value}\nK:C\n% Tonart ${tonic} ${MODE_LABEL[mode]}; alle Vorzeichen stehen direkt an den Noten\n`;
+  let bar=-1,line='';
+  pc.forEach(q=>{const b=Math.floor(q.s/8);
+    if(b!==bar){if(bar>=0)line+=' | ';if(bar>=0&&b%4===0){o+=line+'\n';line='';}bar=b;if(ch[b])line+=`"${ch[b]}"`;}
+    let n=(q.show==='#'?'^':q.show==='b'?'_':q.show==='n'?'=':'')+q.letter;
+    if(q.oct>=5){n=n.slice(0,-1)+q.letter.toLowerCase()+"'".repeat(q.oct-5);}else if(q.oct<=3)n+=','.repeat(4-q.oct);
+    line+=n+(q.d>1?q.d:'')+(q.tie?'-':'')+' ';});
+  return o+line.trim()+' |]\n';
+}
+function drawSheet(){
+  const pc=engrave();if(!pc)return;
+  const cv=$('sheetc'),S=2,W_=900,SP=9,PER=4,LEFT=70,RIGHT=14,LH=170,nb=Math.ceil(pc[pc.length-1].s/8+.001),lines=Math.ceil(nb/PER);
+  cv.width=W_*S;cv.height=(lines*LH+40)*S;cv.style.width=W_+'px';cv.style.height=(lines*LH+40)+'px';
+  const x=cv.getContext('2d');x.scale(S,S);x.fillStyle='#fffdf7';x.fillRect(0,0,W_,lines*LH+40);
+  const tonic=KEYS[((shift()%12)+12)%12];x.fillStyle='#222';x.font='bold 15px sans-serif';x.fillText(`Musik-KI · ${tonic}-${MODE_LABEL[mode]} · ${MOODS[mood]} · ${$('bpm').value} BPM`,14,22);
+  const bw=(W_-LEFT-RIGHT)/PER,ex=bw/8.6,ch=chordNames();
+  const top=l=>40+l*LH+50, yOf=(l,step)=>top(l)+4*SP-(step-30)*SP/2;     // untere Linie = E4
+  for(let l=0;l<lines;l++){
+    const t=top(l);x.strokeStyle='#222';x.lineWidth=1;
+    for(let i=0;i<5;i++){x.beginPath();x.moveTo(14,t+i*SP);x.lineTo(W_-RIGHT,t+i*SP);x.stroke();}
+    x.fillStyle='#222';x.font='italic bold 44px serif';x.fillText('G',22,t+3.6*SP);
+    for(let b=0;b<=PER;b++){const bx=LEFT+b*bw;x.beginPath();x.moveTo(bx,t);x.lineTo(bx,t+4*SP);x.stroke();}
+    x.font='11px sans-serif';x.fillStyle='#888';x.fillText(String(l*PER+1),16,t-8);
+  }
+  const pos=new Map();
+  pc.forEach(q=>{const b=Math.floor(q.s/8),l=Math.floor(b/PER),cx=LEFT+(b%PER)*bw+8+(q.s%8)*ex+4,cy=yOf(l,q.step);pos.set(q,{cx,cy,l});
+    x.strokeStyle='#222';x.fillStyle='#111';x.lineWidth=1;
+    const t=top(l);
+    for(let ly=t-SP;cy<=ly+1;ly-=SP){x.beginPath();x.moveTo(cx-8,ly);x.lineTo(cx+8,ly);x.stroke();}          // Hilfslinien oben
+    for(let ly=t+5*SP;cy>=ly-1;ly+=SP){x.beginPath();x.moveTo(cx-8,ly);x.lineTo(cx+8,ly);x.stroke();}        // unten
+    x.save();x.translate(cx,cy);x.rotate(-.35);x.beginPath();x.ellipse(0,0,5.4,3.9,0,0,7);
+    if(q.d>=4){x.lineWidth=1.6;x.stroke();}else x.fill();x.restore();
+    if(q.show){x.fillStyle='#111';x.font='16px serif';x.fillText(q.show==='#'?'♯':q.show==='b'?'♭':'♮',cx-17,cy+5);}
+    if(q.d===3||q.d===6){x.fillStyle='#111';x.beginPath();x.arc(cx+9,cy-(Math.round((cy-t)/(SP/2))%2===0?SP/4:0),1.6,0,7);x.fill();}
+    if(q.d<8){const up=q.step<34;x.lineWidth=1.3;x.beginPath();
+      if(up){x.moveTo(cx+5,cy-1);x.lineTo(cx+5,cy-3.4*SP);}else{x.moveTo(cx-5,cy+1);x.lineTo(cx-5,cy+3.4*SP);}x.stroke();
+      if(q.d===1){x.beginPath();if(up){x.moveTo(cx+5,cy-3.4*SP);x.quadraticCurveTo(cx+14,cy-2.4*SP,cx+10,cy-1.2*SP);}
+        else{x.moveTo(cx-5,cy+3.4*SP);x.quadraticCurveTo(cx+4,cy+2.4*SP,cx,cy+1.2*SP);}x.stroke();}}
+  });
+  pc.forEach((q,i)=>{if(!q.tie)return;const a=pos.get(q),b=pos.get(pc[i+1]);if(a.l!==b.l)return;
+    x.beginPath();x.strokeStyle='#222';x.lineWidth=1.2;const up=q.step>=34;const y=a.cy+(up?-9:9);
+    x.moveTo(a.cx,y);x.quadraticCurveTo((a.cx+b.cx)/2,y+(up?-8:8),b.cx,y);x.stroke();});
+  x.fillStyle='#b3261e';x.font='bold 14px sans-serif';
+  for(let b=0;b<nb;b++){const l=Math.floor(b/PER);if(ch[b])x.fillText(ch[b],LEFT+(b%PER)*bw+8,top(l)-14);}
+}
+$('sheet').onclick=()=>{if(!toks.length)return;const box=$('sheetbox');box.hidden=!box.hidden;if(!box.hidden){drawSheet();$('abc').value=abcText();}
+  $('sheet').textContent=box.hidden?'Notenblatt anzeigen':'Notenblatt ausblenden';};
+$('png').onclick=()=>{drawSheet();$('sheetc').toBlob(b=>save('notenblatt.png',b));};
+$('abccp').onclick=()=>{const t=abcText();$('abc').value=t;$('abc').select();
+  try{navigator.clipboard.writeText(t).catch(()=>document.execCommand('copy'));}catch(e){document.execCommand('copy');}
+  $('abccp').textContent='Kopiert ✓';setTimeout(()=>$('abccp').textContent='Noten kopieren (ABC)',1800);};
+function refreshSheet(){if(!$('sheetbox').hidden&&toks.length){drawSheet();$('abc').value=abcText();}}
+
 function save(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
 function vlq(n){const b=[n&127];while((n>>=7)>0)b.unshift((n&127)|128);return b;}
 function midi(){
