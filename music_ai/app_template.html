@@ -61,7 +61,9 @@ canvas{display:block}
     <select id="moodb"></select></label>
   <label>Rhythmus
     <select id="swing"><option value="0">gerade</option><option value="0.2">Swing leicht</option><option value="0.33">Swing (Triolen)</option></select></label>
-  <label id="stylel" hidden>Stil
+  <label>Stil (Genre)
+    <select id="genre"></select></label>
+  <label id="stylel" hidden>Region
     <select id="style"></select></label>
   <label>Taktart
     <select id="meter"><option value="0">4/4</option><option value="1">3/4 (Walzer)</option><option value="2">6/8 (Jig)</option></select></label>
@@ -91,6 +93,44 @@ const NCF = W.NCF||0;
 const NST = W.NST||0;
 const IN = N*D + LAGS.length*D + 5*DC + NCF + (NST?DC:0);
 let style=0;
+// Genres: Tonleiter, Tempo, Klang, Swing, Akkordfolge (Stufen), Stimmung und Begleitung/Schlagzeug als Muster.
+// Notation: Buchstabe+Position(in Achteln):Länge:Lautstärke. b Bass, f Quinte, o Oktavbass, c Akkord, p Klangteppich, k Bassdrum, s Snare, h Hi-Hat, 808 = Sub-Bass; "h*" = Hi-Hat auf jedem Achtel, "H*" = auf jedem Sechzehntel.
+const GEN=[{n:'– ohne –'},
+{n:'Pop',mode:0,bpm:110,inst:'synth',mood:1,cyc:[0,4,5,3],p:'b0:2:.85 c2:2:.45 b4:2:.8 c6:2:.45',d:'k0:1:.9 k4:1:.8 s2:1:.7 s6:1:.7 h*:.3'},
+{n:'Rock',mode:0,bpm:126,inst:'dist',mood:3,cyc:[0,3,4,0],p:'b0:1:.9 b1:1:.7 b2:1:.8 b3:1:.7 b4:1:.9 b5:1:.7 b6:1:.8 b7:1:.7 c0:4:.35 c4:4:.35',d:'k0:1:.95 k4:1:.9 k5:1:.7 s2:1:.9 s6:1:.9 h*:.35'},
+{n:'Hard Rock / Metal',mode:1,bpm:160,inst:'dist',mood:4,cyc:[0,5,6,0],d:'k0:1:.95 k1:1:.8 k4:1:.95 k5:1:.8 s2:1:.9 s6:1:.9 h*:.3'},
+{n:'Punk',mode:0,bpm:180,inst:'dist',mood:3,cyc:[0,3,4,0],p:'b0:1:.9 b1:1:.8 b2:1:.9 b3:1:.8 b4:1:.9 b5:1:.8 b6:1:.9 b7:1:.8',d:'k0:1:.95 k2:1:.8 k4:1:.95 k6:1:.8 s1:1:.8 s3:1:.8 s5:1:.8 s7:1:.8'},
+{n:'Jazz',mode:0,bpm:124,inst:'piano',mood:0,swing:.33,cyc:[1,4,0,0],p:'b0:2:.8 f2:2:.7 c4:1:.5 b4:2:.8 f6:2:.7 c3:1:.4 c7:1:.4',d:'h0:1:.3 h2:1:.35 h3:1:.25 h4:1:.3 h6:1:.35 h7:1:.25 s5:1:.2'},
+{n:'Swing / Big Band',mode:0,bpm:150,inst:'piano',mood:1,swing:.33,cyc:[0,5,1,4],p:'b0:2:.85 c2:1:.5 f2:2:.7 b4:2:.85 c6:1:.5 f6:2:.7',d:'h0:1:.3 h2:1:.35 h3:1:.25 h4:1:.3 h6:1:.35 h7:1:.25 s2:1:.4 s6:1:.4'},
+{n:'Blues',mode:10,bpm:96,inst:'guitar',mood:2,swing:.33,cyc:[0,0,3,0],p:'b0:2:.85 c2:1:.4 f3:1:.7 b4:2:.85 c6:1:.4 f7:1:.7',d:'k0:1:.8 k4:1:.7 s2:1:.6 s6:1:.6 h0:1:.25 h2:1:.25 h3:1:.2 h4:1:.25 h6:1:.25 h7:1:.2'},
+{n:'Funk',mode:2,bpm:106,inst:'guitar',mood:3,cyc:[0,3,0,4],p:'b0:1:.9 b3:1:.8 b4:1:.9 b7:1:.8 c1:1:.45 c3:1:.45 c5:1:.45 c6:1:.45',d:'k0:1:.9 k3:1:.7 k6:1:.8 s2:1:.85 s6:1:.85 H*:.2'},
+{n:'Soul / R&B',mode:2,bpm:82,inst:'piano',mood:2,cyc:[0,5,1,4],p:'b0:3:.85 c2:2:.45 b4:2:.8 c6:2:.45',d:'k0:1:.8 k3:1:.6 s4:1:.7 h0:1:.2 h2:1:.2 h4:1:.2 h6:1:.2'},
+{n:'Reggae',mode:0,bpm:78,inst:'guitar',mood:1,cyc:[0,3,0,4],p:'b0:3:.9 b4:2:.8 c1:1:.55 c3:1:.55 c5:1:.55 c7:1:.55',d:'k4:1:.9 s4:1:.7 h0:1:.25 h2:1:.25 h4:1:.25 h6:1:.25'},
+{n:'Ska',mode:0,bpm:150,inst:'guitar',mood:3,cyc:[0,3,4,0],p:'b0:1:.9 b2:1:.8 b4:1:.9 b6:1:.8 c1:1:.55 c3:1:.55 c5:1:.55 c7:1:.55',d:'k0:1:.8 k4:1:.8 s2:1:.7 s6:1:.7'},
+{n:'Country',mode:8,bpm:112,inst:'guitar',mood:1,cyc:[0,3,4,0],p:'b0:2:.9 c2:2:.5 f4:2:.8 c6:2:.5',d:'k0:1:.7 k4:1:.7 s2:1:.5 s6:1:.5'},
+{n:'Folk',mode:0,bpm:100,inst:'guitar',mood:1,cyc:[0,3,4,0]},
+{n:'Gospel',mode:0,bpm:84,inst:'piano',mood:1,cyc:[0,3,0,4],p:'p0:8:.4 b0:2:.7 b4:2:.7 c2:2:.45 c6:2:.45',d:'k0:1:.7 k4:1:.7 s2:1:.6 s6:1:.6'},
+{n:'Hip-Hop',mode:9,bpm:90,inst:'synth',mood:2,swing:.2,cyc:[0,5,2,6],p:'b0:3:.9 b5:2:.8 c4:2:.3',d:'k0:1:.95 k3:1:.7 k5:1:.8 s2:1:.9 s6:1:.9 h*:.25'},
+{n:'Rap',mode:1,bpm:86,inst:'synth',mood:2,cyc:[0,5,3,6],p:'b0:4:.9 b5:2:.8',d:'k0:1:.95 k5:1:.8 s2:1:.9 s6:1:.9 h0:1:.3 h2:1:.3 h4:1:.3 h6:1:.3'},
+{n:'Trap',mode:1,bpm:140,inst:'synth',mood:2,cyc:[0,5,6,3],p:'b0:3:1 b3.5:2:.9 b6:2:.8',d:'k0:1:.95 k3.5:1:.9 s4:1:.95 H*:.18'},
+{n:'Lo-Fi',mode:2,bpm:76,inst:'piano',mood:0,swing:.2,cyc:[0,5,1,4],p:'c0:4:.45 b0:3:.7 c4:4:.45 b4:3:.65',d:'k0:1:.7 k3:1:.5 s4:1:.55 h2:1:.2 h6:1:.2'},
+{n:'House / EDM',mode:1,bpm:126,inst:'synth',mood:3,cyc:[0,5,3,4],p:'p0:8:.35 b1:1:.8 b3:1:.8 b5:1:.8 b7:1:.8',d:'k0:1:.95 k2:1:.95 k4:1:.95 k6:1:.95 s4:1:.6 h1:1:.35 h3:1:.35 h5:1:.35 h7:1:.35'},
+{n:'Techno',mode:5,bpm:135,inst:'synth',mood:3,cyc:[0,0,5,0],p:'b0:1:.8 b1:1:.7 b2:1:.8 b3:1:.7 b4:1:.8 b5:1:.7 b6:1:.8 b7:1:.7',d:'k0:1:1 k2:1:1 k4:1:1 k6:1:1 s4:1:.5 h1:1:.4 h3:1:.4 h5:1:.4 h7:1:.4'},
+{n:'Disco',mode:0,bpm:118,inst:'synth',mood:1,cyc:[0,5,1,4],p:'b0:1:.9 o1:1:.7 b2:1:.9 o3:1:.7 b4:1:.9 o5:1:.7 b6:1:.9 o7:1:.7 c2:1:.45 c6:1:.45',d:'k0:1:.9 k2:1:.9 k4:1:.9 k6:1:.9 s2:1:.6 s6:1:.6 h1:1:.4 h3:1:.4 h5:1:.4 h7:1:.4'},
+{n:'Synthwave',mode:1,bpm:100,inst:'synth',mood:2,cyc:[0,5,2,6],p:'b0:2:.85 b2:2:.7 b4:2:.85 b6:2:.7 p0:8:.25',d:'k0:1:.9 k4:1:.9 s2:1:.8 s6:1:.8 h1:1:.3 h3:1:.3 h5:1:.3 h7:1:.3'},
+{n:'Ambient',mode:4,bpm:60,inst:'ghost',mood:0,cyc:[0,3,0,4],p:'p0:8:.5'},
+{n:'Chiptune',mode:0,bpm:150,inst:'synth',mood:3,cyc:[0,4,5,3],p:'b0:1:.8 c1:1:.4 b2:1:.8 c3:1:.4 b4:1:.8 c5:1:.4 b6:1:.8 c7:1:.4',d:'k0:1:.8 k4:1:.8 s2:1:.5 s6:1:.5 h*:.2'},
+{n:'Ballade',mode:0,bpm:68,inst:'piano',mood:0,cyc:[0,5,3,4],p:'b0:2:.8 c1:1:.4 c2:1:.45 c3:1:.4 b4:2:.7 c5:1:.4 c6:1:.45 c7:1:.4'},
+{n:'Klassik',mode:0,bpm:104,inst:'piano',mood:1,cyc:[0,3,4,0],p:'b0:1:.8 c1:1:.4 c2:1:.45 c3:1:.4 b4:1:.8 c5:1:.4 c6:1:.45 c7:1:.4'},
+{n:'Barock',mode:1,bpm:92,inst:'synth',mood:1,cyc:[0,3,4,0],p:'b0:1:.85 f1:1:.6 b2:1:.8 f3:1:.6 b4:1:.85 f5:1:.6 b6:1:.8 f7:1:.6'},
+{n:'Bossa Nova',mode:0,bpm:118,inst:'guitar',mood:0,cyc:[1,4,0,0],p:'b0:3:.85 f3:3:.7 b6:2:.8 c1:1:.4 c2:1:.4 c4:1:.4 c5:1:.4 c7:1:.4',d:'h0:1:.2 h2:1:.2 h4:1:.2 h6:1:.2 k0:1:.5 k3:1:.4 s2:1:.25 s5:1:.25'},
+{n:'Reggaeton',mode:1,bpm:95,inst:'synth',mood:3,cyc:[0,5,6,0],p:'b0:3:.95 b3:1:.8 b4:3:.95 b7:1:.8',d:'k0:1:.95 k2:1:.95 k4:1:.95 k6:1:.95 s3:1:.85 s7:1:.85 h1:1:.3 h5:1:.3'},
+{n:'Marsch',mode:0,bpm:112,inst:'synth',mood:3,cyc:[0,3,4,0],p:'b0:2:.9 c2:2:.55 f4:2:.85 c6:2:.55',d:'k0:1:.9 k4:1:.9 s2:1:.8 s3:1:.5 s6:1:.8 s7:1:.5'}];
+let genre=0;
+function parsePat(s,six){const out=[];(s||'').split(' ').forEach(t=>{const m=t.match(/^([a-zA-Z])(\*|[0-9.]+)(?::([0-9.]+))?(?::([0-9.]+))?$/);if(!m)return;
+  const l=m[1],bl=six?6:8;
+  if(m[2]==='*'){const step=l==='H'?.5:1,v=+m[3];for(let s0=0;s0<bl;s0+=step)out.push([s0,step,l.toLowerCase(),v]);return;}
+  if(+m[2]>=bl)return;out.push([+m[2],+m[3],l,+m[4]]);});return out;}
 // Regionale Stile ohne eigene Trainingsdaten (8-11): Regeln für Tonleiter, Tempo, Begleitung; die Melodie kommt vom nächstverwandten gelernten Stil.
 const REG={8:{n:'Russisch',m:3,mode:1,bpm:88,inst:'guitar'},12:{n:'Ukrainisch',m:3,mode:2,bpm:112,inst:'guitar'},13:{n:'Polnisch',m:3,mode:3,bpm:120,inst:'guitar'},14:{n:'Tschechisch',m:3,mode:0,bpm:124,inst:'guitar'},15:{n:'Balkan',m:0,mode:12,bpm:132,inst:'guitar'},9:{n:'Amerikanisch',m:1,mode:8,bpm:108,inst:'guitar'},10:{n:'Südamerikanisch',m:0,mode:3,bpm:100,inst:'guitar'},11:{n:'Afrikanisch',m:0,mode:9,bpm:112,inst:'box'}};
 const mstyle=()=>REG[style]?REG[style].m:style;
@@ -131,6 +171,7 @@ const CYC=[[[0,4,5,3],[0,5,3,4],[0,3,4,0],[0,3,0,4]],[[0,5,2,6],[0,6,5,4],[0,3,6
   [[0,6,3,0],[0,3,6,0],[0,3,0,6]],[[0,1,0,4],[0,1,4,0],[0,4,1,0]]];
 function makeProg(m,nBars,cyc){
   const CH=triadsOf(m),by=d=>CH.find(c=>c.deg===d);
+  if(!cyc&&genre&&GEN[genre].cyc&&GEN[genre].cyc.every(by))cyc=GEN[genre].cyc;
   if(!cyc&&STYLE_CYC[mood]&&STYLE_CYC[mood].every(by))cyc=STYLE_CYC[mood];
   if(!cyc){const opts=CYC[m].filter(c=>c.every(by));cyc=opts[Math.floor(Math.random()*opts.length)];}
   const pr=[];for(let b=0;b<nBars;b++)pr.push(by(cyc[b%4]));
@@ -330,7 +371,13 @@ function accNotes(){
     const BLn=BL(),s0=b*BLn,rpc=(((ch.root+sh)%12)+12)%12;
     const B=40+(((rpc-40)%12)+12)%12;                  // Basston mit richtiger Tonhöhenklasse im Bereich E2..D#3
     const F5=ch.f||7,c1=B+12,c2=c1+ch.t,c3=c1+F5,B5=B+F5,add=(p,s,d,w)=>out.push({p,s:s0+s,d,v:w});
-    if(style>=8&&mood<4){const six=BLn===6,ch2=(s,d,w)=>{add(c2,s,d,w);add(c3,s,d,w);};
+    if(genre&&BM[b]!==5){const g=GEN[genre],six=BLn===6,ex=(arr)=>arr.forEach(([s,d,l,v])=>{
+        if(l==='b')add(B,s,d,v);else if(l==='f')add(B5,s,d,v);else if(l==='o')add(B+12,s,d,v);else if(l==='c'){add(c2,s,d,v);add(c3,s,d,v);}
+        else if(l==='p'){[B,c1,c2,c3].forEach(p=>add(p,s,Math.min(d,BLn),v*.8));}
+        else if(l==='k')out.push({p:B+12,s:s0+s,d:1,v,i:'thump'});else if(l==='s')out.push({p:60,s:s0+s,d:1,v,i:'snare'});else if(l==='h')out.push({p:60,s:s0+s,d:1,v,i:'hat'});});
+      if(g.d)ex(parsePat(g.d,six));
+      if(g.p&&mood<4){ex(six?parsePat('b0:2:.85 c2:2:.45 c4:2:.45',true):parsePat(g.p,false));return;}}
+    if(style>=8&&mood<4&&!genre){const six=BLn===6,ch2=(s,d,w)=>{add(c2,s,d,w);add(c3,s,d,w);};
       if(style===8){if(six){add(B,0,3,.9);ch2(3,1,.5);ch2(4,1,.5);ch2(5,1,.5);}else{add(B,0,2,.9);ch2(2,1,.5);ch2(3,1,.45);add(B5,4,2,.8);ch2(6,1,.5);ch2(7,1,.45);}}   // Russisch: Gitarren-Strum
       else if(style===12||style===14){if(six){add(B,0,2,.9);ch2(2,1,.5);ch2(4,1,.5);}else{add(B,0,2,.9);ch2(2,2,.5);add(B5,4,2,.8);ch2(6,2,.5);}}   // Oom-pah / Polka
       else if(style===13){if(six){add(B,0,2,.9);ch2(2,2,.7);ch2(4,2,.5);}else{add(B,0,2,.9);ch2(2,2,.7);add(B5,4,2,.8);ch2(6,2,.5);}}   // Mazurka: Betonung auf Zählzeit 2
@@ -403,6 +450,13 @@ function draw(pos){
 // ---------------------------------------------------------------- Klang
 function voice(ac,dest,t,dur,f,inst,vol=1){
   const g=ac.createGain(),vg=ac.createGain(),o=ac.createOscillator();vg.gain.value=vol;o.connect(g);g.connect(vg);vg.connect(dest);o.frequency.value=f;
+  if(inst==='hat'||inst==='snare'){                  // Schlagzeug: gefiltertes Rauschen
+    o.disconnect();o.start(t);o.stop(t+.01);
+    const n=Math.floor(ac.sampleRate*.25),buf=ac.createBuffer(1,n,ac.sampleRate),d=buf.getChannelData(0);for(let i=0;i<n;i++)d[i]=Math.random()*2-1;
+    const s=ac.createBufferSource(),fl=ac.createBiquadFilter(),ng=ac.createGain();s.buffer=buf;
+    if(inst==='hat'){fl.type='highpass';fl.frequency.value=7000;ng.gain.setValueAtTime(.22,t);ng.gain.exponentialRampToValueAtTime(.001,t+.05);}
+    else{fl.type='bandpass';fl.frequency.value=1800;fl.Q.value=.7;ng.gain.setValueAtTime(.5,t);ng.gain.exponentialRampToValueAtTime(.001,t+.17);}
+    s.connect(fl);fl.connect(ng);ng.connect(vg);s.start(t);s.stop(t+.26);return;}
   if(inst==='piano'){
     o.setPeriodicWave(ac.createPeriodicWave(new Float32Array([0,1,.5,.3,.15,.08]),new Float32Array(6)));
     const end=t+dur;
@@ -607,6 +661,8 @@ $('go').onclick=compose;$('play').onclick=play;$('more').onclick=more;$('retro')
 $('key').onchange=()=>{draw();};
 if(NST){$('stylel').hidden=false;W.styles.forEach((s,i)=>{const o=document.createElement('option');o.value=i;o.textContent=s[0].toUpperCase()+s.slice(1);$('style').appendChild(o);});}
 if(NST)Object.keys(REG).forEach(k=>{const o=document.createElement('option');o.value=k;o.textContent=REG[k].n;$('style').appendChild(o);});
+GEN.forEach((g,i)=>{const o=document.createElement('option');o.value=i;o.textContent=g.n;$('genre').appendChild(o);});
+$('genre').onchange=()=>{genre=+$('genre').value;const g=GEN[genre];if(g.mode!==undefined){mode=g.mode;mood=g.mood;$('bpm').value=g.bpm;$('bpm').oninput();$('inst').value=g.inst;$('swing').value=String(g.swing||0);upModes();upMoods();}compose();};
 $('style').onchange=()=>{style=+$('style').value;const r=REG[style];if(r){mode=r.mode;$('bpm').value=r.bpm;$('bpm').oninput();$('inst').value=r.inst;if(typeof upModes==='function')upModes();}compose();};
 $('moodb').onchange=()=>compose();
 $('meter').onchange=()=>{meter=+$('meter').value;compose();};
