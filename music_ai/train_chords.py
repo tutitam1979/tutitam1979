@@ -544,6 +544,8 @@ def main():
     vl, vacc = loss_acc(P, va)
     print(f"Endergebnis auf unbekannten echten Melodien: loss {vl:.3f}, Trefferquote {vacc:.3f}", flush=True)
 
+    os.makedirs(os.path.join(HERE, "build"), exist_ok=True)
+    np.savez(os.path.join(HERE, "build", "weights_chords_raw.npz"), **P)       # sofort sichern
     seen = ngrams([rt[i] for i in tr_i])
     seeds = {m: {o: [] for o in MOOD_NAMES} for m in MODE_NAMES}
     for src_t, (mi, oi) in zip([rt[i] for i in tr_i] + tunes[-len(MODES) * len(MOODS) * synth:],
@@ -568,13 +570,13 @@ def main():
             gen = [generate(P, mi, oi, seeds[mode][mood][i % len(seeds[mode][mood])], 16, chs[i]) for i in range(10)]
             ref = [rt[i] for i in tr_i if rl[i] == (mi, oi)][:40]
             g = stats(gen, mode)
-            g['hit'] = chord_hit(gen, mode, chs)
+            g['hit'] = chord_hit(gen, mi, chs)
             cp = sum(tuple(t[j:j + 10]) in seen for t in gen for j in range(len(t) - 9))
             nn = sum(len(t) - 9 for t in gen)
             tot_copy += cp
             tot_n += nn
             r = stats(ref, mode) if len(ref) >= 3 else None
-            rs_ = f"{r['scale']:.0%} {r['step']:.0%} {r['rep']:.0%} {r['npb']:.1f} {r['pitch']:.0f} {r['tonic']:.0%} akkord {chord_hit(ref, mode):.0%}" if r else f"(nur {len(ref)} echte)"
+            rs_ = f"{r['scale']:.0%} {r['step']:.0%} {r['rep']:.0%} {r['npb']:.1f} {r['pitch']:.0f} {r['tonic']:.0%} akkord {chord_hit(ref, mi):.0%}" if r else f"(nur {len(ref)} echte)"
             print(f"{mode:12s} {mood:9s} | {g['scale']:.0%} {g['step']:.0%} {g['rep']:.0%} {g['npb']:.1f} {g['pitch']:.0f} {g['tonic']:.0%} akkord {g['hit']:.0%} auswendig {cp / nn:.0%} | {rs_}", flush=True)
     print(f"\nAuswendig gespielt insgesamt: {tot_copy / tot_n:.1%} aller 10-Noten-Folgen")
 
