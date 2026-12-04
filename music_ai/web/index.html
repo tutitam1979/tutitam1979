@@ -44,6 +44,7 @@ canvas{display:block}
 <div class="row">
   <button id="play">▶ Abspielen</button>
   <button id="more">Weiterspinnen</button>
+  <button id="retro">Menümusik (g-Moll)</button>
 </div>
 <div id="rollbox"><canvas id="roll"></canvas></div>
 <div class="hint" id="chords"></div>
@@ -51,7 +52,7 @@ canvas{display:block}
   <label>Grundton
     <select id="key"></select></label>
   <label>Instrument
-    <select id="inst"><option value="guitar">Gitarre</option><option value="piano">Klavier</option><option value="flute">Flöte</option><option value="box">Spieluhr</option></select></label>
+    <select id="inst"><option value="synth">Synth-Lead</option><option value="guitar">Gitarre</option><option value="piano">Klavier</option><option value="flute">Flöte</option><option value="box">Spieluhr</option></select></label>
   <label>Begleitung
     <select id="acc"><option value="1">Fingerstyle</option><option value="0">Nur Melodie</option></select></label>
   <label>Länge
@@ -219,6 +220,20 @@ function compose(){
     draw();play();
   });
 }
+// Schlichte Menümusik: eine 8-taktige Phrase aus Viertelnoten, Halbe am Ende der Teilphrasen, exakt zweimal gespielt.
+// Teil A: Grundton, Quartsprung aufwärts, kleine Schritte/Terzen mit chromatischem Durchgang, offener Zielton (Quinte).
+// Teil B: etwas tiefer, stufenweise aufwärts, Höhepunkt, dann Schritte abwärts zurück zum Grundton.
+function retro(){
+  stop();
+  const pick=o=>o[Math.floor(Math.random()*o.length)];
+  const A=[pick([[0,5,3,5],[0,5,7,5],[0,5,3,2]]),pick([[7,5,3,2],[7,8,7,5],[7,5,3,5]]),pick([[3,4,5,7],[5,3,4,5]]),pick([[10,8,7],[8,10,7],[5,8,7]])];
+  const B=[pick([[-2,0,2,3],[0,2,3,5]]),pick([[5,7,8,10],[3,5,7,8]]),pick([[12,10,8,7],[10,12,10,8]]),[5,3,0]];
+  const bars=A.concat(B),out=[];
+  for(let rep=0;rep<2;rep++)bars.forEach(b=>b.forEach((d,i)=>{const half=b.length===3&&i===2;out.push((60+d-LOW)*DURS.length+DURS.indexOf(half?4:2));}));
+  toks=out;CHORDS=[];mode=1;mood=2;
+  $('key').value=7;$('inst').value='synth';$('acc').value='0';$('bpm').value=80;$('bpm').oninput();
+  refresh();draw();play();
+}
 function more(){if(!toks.length)return;stop();busy(()=>{const base=toks;toks=bestOf(()=>extend(base,+$('bars').value,temp(),mode,mood));CHORDS=toks.prog;draw();play();});}
 
 // ---------------------------------------------------------------- Begleitung (regelbasiert)
@@ -280,6 +295,13 @@ function voice(ac,dest,t,dur,f,inst,vol=1){
     g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.3,t+.01);
     g.gain.exponentialRampToValueAtTime(.12,Math.max(end-.02,t+.03));
     g.gain.linearRampToValueAtTime(0,end+.07);o.start(t);o.stop(end+.09);
+  }else if(inst==='synth'){
+    // weicher Dreieck-/Rechteck-Lead: leicht glockiger Anschlag, kurzer Ausklang
+    o.setPeriodicWave(ac.createPeriodicWave(new Float32Array([0,1,0,.14,0,.05,0,.02]),new Float32Array(8)));
+    const end=t+dur*.94;
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.36,t+.008);
+    g.gain.exponentialRampToValueAtTime(.2,t+.14);g.gain.setValueAtTime(.2,Math.max(end-.06,t+.15));
+    g.gain.linearRampToValueAtTime(0,end+.05);o.start(t);o.stop(end+.07);
   }else if(inst==='guitar'){
     // gezupfte Saite: obertonreich, Tiefpass schließt sich schnell, natürliches Ausklingen
     o.setPeriodicWave(ac.createPeriodicWave(new Float32Array([0,1,.75,.55,.38,.25,.16,.1,.06]),new Float32Array(9)));
@@ -352,7 +374,7 @@ async function wav(){
 }
 
 // ---------------------------------------------------------------- UI
-$('go').onclick=compose;$('play').onclick=play;$('more').onclick=more;$('midi').onclick=()=>toks.length&&midi();$('wav').onclick=wav;
+$('go').onclick=compose;$('play').onclick=play;$('more').onclick=more;$('retro').onclick=retro;$('midi').onclick=()=>toks.length&&midi();$('wav').onclick=wav;
 $('key').onchange=()=>{draw();};
 $('acc').onchange=()=>{if(playing){stop();play();}draw();};
 $('inst').onchange=()=>{if(playing){stop();play();}};
