@@ -59,6 +59,8 @@ canvas{display:block}
     <select id="acc"><option value="1">Fingerstyle</option><option value="0">Nur Melodie</option></select></label>
   <label>Stimmung Kontrast-Teil (B)
     <select id="moodb"></select></label>
+  <label id="stylel" hidden>Stil
+    <select id="style"></select></label>
   <label>Taktart
     <select id="meter"><option value="0">4/4</option><option value="1">3/4 (Walzer)</option><option value="2">6/8 (Jig)</option></select></label>
   <label>Länge
@@ -84,12 +86,14 @@ canvas{display:block}
 const W = __WEIGHTS__;
 const {N, D, H, V, PAD, LOW, DURS, LAGS, DC} = W;
 const NCF = W.NCF||0;
-const IN = N*D + LAGS.length*D + 5*DC + NCF;
+const NST = W.NST||0;
+const IN = N*D + LAGS.length*D + 5*DC + NCF + (NST?DC:0);
+let style=0;
 let BM=[];
 let meter=0;                                   // 0 = 4/4, 1 = 3/4, 2 = 6/8
 const BLS=W.BLS||[8,6,6], BL=()=>BLS[meter], METER_NAME=['4/4','3/4','6/8'];
 function f32(s){const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Float32Array(u.buffer);}
-const P={}; for(const k of ['E','Em','Eo','Ep','Eb','Et','W1','b1','W2','b2'])P[k]=f32(W[k]);
+const P={}; for(const k of ['E','Em','Eo','Ep','Eb','Et','W1','b1','W2','b2'].concat(NST?['Es']:[]))P[k]=f32(W[k]);
 document.getElementById('np').textContent=Object.values(P).reduce((a,x)=>a+x.length,0).toLocaleString('de-DE');
 
 // ---------------------------------------------------------------- Netz
@@ -103,6 +107,7 @@ function forward(ctx, lb, c, cf){            // ctx: N Tokens, lb: Gedächtnis-T
   for(let i=0;i<LAGS.length;i++)put(P.E,lb[i],D);
   put(P.Em,c[0],DC);put(P.Eo,c[1],DC);put(P.Ep,c[2],DC);put(P.Eb,c[3],DC);put(P.Et,c[4]||0,DC);
   if(NCF&&cf)for(let k=0;k<NCF;k++)x[o+k]=cf[k];
+  o+=NCF;if(NST)put(P.Es,style,DC);
   const h=Float32Array.from(P.b1);
   for(let i=0;i<IN;i++){const xi=x[i];if(xi===0)continue;const r=i*H;for(let j=0;j<H;j++)h[j]+=xi*P.W1[r+j];}
   for(let j=0;j<H;j++)h[j]=Math.tanh(h[j]);
@@ -154,7 +159,9 @@ function sample(toks, tl, total, temp, mode, mood){
 // Liedform: Phrasen zu 4 Takten. A, dann A mit neuem Schluss, B als Kontrast, A zum Abschluss (bei 32 Takten zwei Durchgänge).
 // Wiederholte Phrasen werden aus den Noten der ersten kopiert (nur der Schluss wird neu gebildet) -> erkennbare Melodie.
 function composeForm(nBars,temp,mode,mA,mB,uiA,uiB){
-  let mood=mA;const bl=BL(),seeds=W.seeds[meter][W.modes[mode]][W.moods[mA]];
+  let mood=mA;const bl=BL();
+  const sd=(st)=>NST?W.seeds[st][meter][W.modes[mode]][W.moods[mA]]:W.seeds[meter][W.modes[mode]][W.moods[mA]];
+  const seeds=NST?[style,0,3,1,2,4,5,6,7].map(sd).find(s=>s.length)||[]:sd(0);
   const toks=[],tl=[],starts=[],total=nBars*bl;
   CUR=makeProg(mode,nBars);FINAL=total;
   // Auftakt-Takt passend zum ersten Akkord wählen: Anteil der betonten Töne, die Akkordtöne sind (und Start auf Akkordton)
@@ -581,6 +588,8 @@ async function wav(){
 // ---------------------------------------------------------------- UI
 $('go').onclick=compose;$('play').onclick=play;$('more').onclick=more;$('retro').onclick=retro;$('midi').onclick=()=>toks.length&&midi();$('wav').onclick=wav;
 $('key').onchange=()=>{draw();};
+if(NST){$('stylel').hidden=false;W.styles.forEach((s,i)=>{const o=document.createElement('option');o.value=i;o.textContent=s[0].toUpperCase()+s.slice(1);$('style').appendChild(o);});}
+$('style').onchange=()=>{style=+$('style').value;compose();};
 $('moodb').onchange=()=>compose();
 $('meter').onchange=()=>{meter=+$('meter').value;compose();};
 $('acc').onchange=()=>{if(playing){stop();play();}draw();};
