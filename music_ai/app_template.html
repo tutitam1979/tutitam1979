@@ -105,7 +105,7 @@ function makeProg(m,nBars,cyc){
   pr[nBars-1]=by(0);if(nBars>2)pr[nBars-2]=by(by(4)?4:3);
   pr.cyc=cyc;return pr;
 }
-let CUR=null;
+let CUR=null,FINAL=0;
 function sample(toks, tl, total, temp, mode, mood){
   const cum=tl.length;
   const ctx=new Array(N).fill(PAD).concat(toks).slice(-N);
@@ -116,7 +116,7 @@ function sample(toks, tl, total, temp, mode, mood){
   const z=[];
   for(let t=0;t<V;t++){
     const d=durOf(t);
-    const bad=d>room||(cum+d===total&&((pitchOf(t)-60)%12+12)%12!==0);   // Ende einhalten, auf dem Grundton enden
+    const bad=d>room||(cum+d===FINAL&&((pitchOf(t)-60)%12+12)%12!==0);   // Ende einhalten, auf dem Grundton enden
     let v=bad?-1e9:lg[t]/temp;
     if(!bad&&pitchOf(t)===pp)v=pp===p2?-1e9:v-0.8/temp;      // Tonwiederholungen dämpfen, nie mehr als zwei gleiche in Folge
     if(cs&&!bad&&strong&&cs.includes(((pitchOf(t)-60)%12+12)%12))v+=strong;
@@ -128,11 +128,35 @@ function sample(toks, tl, total, temp, mode, mood){
   for(let t=0;t<V;t++){r-=p[t];if(r<=0)return t;}
   return p.findIndex(v=>v>0);
 }
+// Liedform: Phrasen zu 4 Takten. A, dann A mit neuem Schluss, B als Kontrast, A zum Abschluss (bei 32 Takten zwei Durchgänge).
+// Wiederholte Phrasen werden aus den Noten der ersten kopiert (nur der Schluss wird neu gebildet) -> erkennbare Melodie.
+function composeForm(nBars,temp,mode,mood){
+  const seeds=W.seeds[W.modes[mode]][W.moods[mood]],seed=seeds[Math.floor(Math.random()*seeds.length)];
+  const toks=[],tl=[],starts=[],total=nBars*8;
+  CUR=makeProg(mode,nBars);FINAL=total;
+  const push=t=>{starts.push(tl.length);toks.push(t);for(let k=0;k<durOf(t);k++)tl.push(t);};
+  seed.forEach(push);
+  const gen=end=>{while(tl.length<end)push(sample(toks,tl,end,temp,mode,mood));};
+  const copy=(src,dst,len)=>{                       // Töne aus [src,src+len) an Position dst übernehmen
+    for(let i=0;i<toks.length&&tl.length<dst+len;i++){
+      if(starts[i]<src)continue;const d=durOf(toks[i]),off=starts[i]-src;
+      if(off>=len||off+d>len)break;if(dst+off!==tl.length)continue;push(toks[i]);}
+  };
+  const nPh=Math.max(1,Math.floor(total/32));
+  const plan=nPh===1?[['g']]:nPh===2?[['g'],['c',0,24]]:nPh===4?[['g'],['c',0,24],['g'],['c',0,16]]:
+    [['g'],['c',0,24],['g'],['c',0,16],['g'],['c',2,24],['g'],['c',0,16]];
+  for(let i=0;i<nPh;i++){
+    const s=i*32,e=(i===nPh-1)?total:s+32,p=plan[i];
+    if(p[0]==='c'){const snap=toks.slice(),before=tl.length;copy(p[1]*32,s,p[2]);}
+    gen(e);
+  }
+  const out=toks;out.prog=CUR;out.cyc=CUR.cyc;return out;
+}
 function extend(toks, bars, temp, mode, mood){
   toks=toks.slice();
   const tl=[]; toks.forEach(t=>{for(let k=0;k<durOf(t);k++)tl.push(t);});
   const total=Math.ceil(tl.length/8)*8+bars*8;
-  CUR=makeProg(mode,total/8,toks.cyc);
+  CUR=makeProg(mode,total/8,toks.cyc);FINAL=total;
   while(tl.length<total){const t=sample(toks,tl,total,temp,mode,mood);toks.push(t);for(let k=0;k<durOf(t);k++)tl.push(t);}
   toks.prog=CUR;toks.cyc=CUR.cyc;return toks;
 }
@@ -190,7 +214,7 @@ function compose(){
   stop();
   busy(()=>{
     const seeds=W.seeds[W.modes[mode]][W.moods[mood]];
-    toks=bestOf(()=>extend(seeds[Math.floor(Math.random()*seeds.length)],+$('bars').value-1,temp(),mode,mood));
+    toks=bestOf(()=>composeForm(+$('bars').value,temp(),mode,mood));
     CHORDS=toks.prog;
     draw();play();
   });
