@@ -71,18 +71,23 @@ canvas{display:block}
 <script>
 const W = __WEIGHTS__;
 const {N, D, H, V, PAD, LOW, DURS, LAGS, DC} = W;
-const IN = N*D + LAGS.length*D + 4*DC;
+const NCF = W.NCF||0;
+const IN = N*D + LAGS.length*D + 4*DC + NCF;
 function f32(s){const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Float32Array(u.buffer);}
 const P={}; for(const k of ['E','Em','Eo','Ep','Eb','W1','b1','W2','b2'])P[k]=f32(W[k]);
 document.getElementById('np').textContent=Object.values(P).reduce((a,x)=>a+x.length,0).toLocaleString('de-DE');
 
 // ---------------------------------------------------------------- Netz
-function forward(ctx, lb, c){            // ctx: N Tokens, lb: Gedächtnis-Tokens, c: [modus, stimmung, pos, takt8]
+function chordFeat(cur,nxt){const f=new Float32Array(36);
+  for(const p of [cur.root%12,(cur.root+cur.t)%12,(cur.root+7)%12])f[p]=1;f[12+cur.root%12]=1;
+  for(const p of [nxt.root%12,(nxt.root+nxt.t)%12,(nxt.root+7)%12])f[24+p]=1;return f;}
+function forward(ctx, lb, c, cf){            // ctx: N Tokens, lb: Gedächtnis-Tokens, c: [modus, stimmung, pos, takt8]
   const x=new Float32Array(IN); let o=0;
   const put=(T,id,n)=>{for(let k=0;k<n;k++)x[o+k]=T[id*n+k];o+=n;};
   for(let i=0;i<N;i++)put(P.E,ctx[i],D);
   for(let i=0;i<LAGS.length;i++)put(P.E,lb[i],D);
   put(P.Em,c[0],DC);put(P.Eo,c[1],DC);put(P.Ep,c[2],DC);put(P.Eb,c[3],DC);
+  if(NCF&&cf)for(let k=0;k<NCF;k++)x[o+k]=cf[k];
   const h=Float32Array.from(P.b1);
   for(let i=0;i<IN;i++){const xi=x[i];if(xi===0)continue;const r=i*H;for(let j=0;j<H;j++)h[j]+=xi*P.W1[r+j];}
   for(let j=0;j<H;j++)h[j]=Math.tanh(h[j]);
@@ -111,9 +116,10 @@ function sample(toks, tl, total, temp, mode, mood){
   const cum=tl.length;
   const ctx=new Array(N).fill(PAD).concat(toks).slice(-N);
   const lb=LAGS.map(L=>cum-L>=0?tl[cum-L]:PAD);
-  const lg=forward(ctx,lb,[mode,mood,cum%8,Math.floor(cum/8)%8]);
+  const bi=Math.min(Math.floor(cum/8),CUR.length-1),cf=chordFeat(CUR[bi],CUR[Math.min(bi+1,CUR.length-1)]);
+  const lg=forward(ctx,lb,[mode,mood,cum%8,Math.floor(cum/8)%8],cf);
   const room=total-cum,n=toks.length,pp=n?pitchOf(toks[n-1]):-1,p2=n>1?pitchOf(toks[n-2]):-2;
-  const ch=CUR&&CUR[Math.floor(cum/8)],cs=ch?[ch.root%12,(ch.root+ch.t)%12,(ch.root+7)%12]:null,strong=cum%4===0?2.4:cum%2===0?.8:0;
+  const ch=CUR&&CUR[Math.floor(cum/8)],cs=ch?[ch.root%12,(ch.root+ch.t)%12,(ch.root+7)%12]:null,strong=W.NCF?0:cum%4===0?2.4:cum%2===0?.8:0;
   const z=[];
   for(let t=0;t<V;t++){
     const d=durOf(t);
