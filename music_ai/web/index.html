@@ -127,7 +127,7 @@ function sample(toks, tl, total, temp, mode, mood){
   const bi=Math.min(Math.floor(cum/8),CUR.length-1),cf=chordFeat(CUR[bi],CUR[Math.min(bi+1,CUR.length-1)]);
   const lg=forward(ctx,lb,[mode,mood,cum%8,Math.floor(cum/8)%8],cf);
   const room=total-cum,n=toks.length,pp=n?pitchOf(toks[n-1]):-1,p2=n>1?pitchOf(toks[n-2]):-2;
-  const ch=CUR&&CUR[Math.floor(cum/8)],cs=ch?[ch.root%12,(ch.root+ch.t)%12,(ch.root+7)%12]:null,strong=W.NCF?(cum%4===0?1.0:0):cum%4===0?2.4:cum%2===0?.8:0;
+  const ch=CUR&&CUR[Math.floor(cum/8)],cs=ch?[ch.root%12,(ch.root+ch.t)%12,(ch.root+7)%12]:null,strong=W.NCF?(cum%4===0?1.8:cum%2===0?.4:0):cum%4===0?2.4:cum%2===0?.8:0;
   const z=[];
   for(let t=0;t<V;t++){
     const d=durOf(t);
@@ -146,9 +146,16 @@ function sample(toks, tl, total, temp, mode, mood){
 // Liedform: Phrasen zu 4 Takten. A, dann A mit neuem Schluss, B als Kontrast, A zum Abschluss (bei 32 Takten zwei Durchgänge).
 // Wiederholte Phrasen werden aus den Noten der ersten kopiert (nur der Schluss wird neu gebildet) -> erkennbare Melodie.
 function composeForm(nBars,temp,mode,mood){
-  const seeds=W.seeds[W.modes[mode]][W.moods[mood]],seed=seeds[Math.floor(Math.random()*seeds.length)];
+  const seeds=W.seeds[W.modes[mode]][W.moods[mood]];
   const toks=[],tl=[],starts=[],total=nBars*8;
   CUR=makeProg(mode,nBars);FINAL=total;
+  // Auftakt-Takt passend zum ersten Akkord wählen: Anteil der betonten Töne, die Akkordtöne sind (und Start auf Akkordton)
+  const c0=CUR[0],cs0=[c0.root%12,(c0.root+c0.t)%12,(c0.root+7)%12];
+  const fit=s=>{let c=0,h=0,n=0;for(const t of s){if(c%4===0){n++;if(cs0.includes(((pitchOf(t)-60)%12+12)%12))h++;}c+=durOf(t);}
+    let rp=0;for(let i=1;i<s.length;i++)if(pitchOf(s[i])===pitchOf(s[i-1]))rp++;
+    const dist=new Set(s.map(pitchOf)).size;
+    return (n?h/n:0)+(cs0.includes(((pitchOf(s[0])-60)%12+12)%12)?.5:0)-.6*rp+.15*Math.min(dist,4)+Math.random()*.25;};
+  const seed=seeds.map(s=>[fit(s),s]).sort((p,q)=>q[0]-p[0])[0][1];
   const push=t=>{starts.push(tl.length);toks.push(t);for(let k=0;k<durOf(t);k++)tl.push(t);};
   seed.forEach(push);
   const gen=end=>{while(tl.length<end)push(sample(toks,tl,end,temp,mode,mood));};
