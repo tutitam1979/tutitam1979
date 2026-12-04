@@ -57,6 +57,8 @@ canvas{display:block}
     <select id="inst"><option value="synth">Synth-Lead</option><option value="guitar">Gitarre</option><option value="dist">Verzerrte Gitarre</option><option value="strings">Streicher</option><option value="ghost">Gruselklang</option><option value="piano">Klavier</option><option value="flute">Flöte</option><option value="box">Spieluhr</option></select></label>
   <label>Begleitung
     <select id="acc"><option value="1">Fingerstyle</option><option value="0">Nur Melodie</option></select></label>
+  <label>Stimmung Kontrast-Teil (B)
+    <select id="moodb"></select></label>
   <label>Taktart
     <select id="meter"><option value="0">4/4</option><option value="1">3/4 (Walzer)</option><option value="2">6/8 (Jig)</option></select></label>
   <label>Länge
@@ -83,6 +85,7 @@ const W = {"N":32,"D":24,"H":1536,"V":222,"PAD":222,"LOW":48,"DURS":[1,2,3,4,6,8
 const {N, D, H, V, PAD, LOW, DURS, LAGS, DC} = W;
 const NCF = W.NCF||0;
 const IN = N*D + LAGS.length*D + 5*DC + NCF;
+let BM=[];
 let meter=0;                                   // 0 = 4/4, 1 = 3/4, 2 = 6/8
 const BLS=W.BLS||[8,6,6], BL=()=>BLS[meter], METER_NAME=['4/4','3/4','6/8'];
 function f32(s){const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Float32Array(u.buffer);}
@@ -150,8 +153,8 @@ function sample(toks, tl, total, temp, mode, mood){
 }
 // Liedform: Phrasen zu 4 Takten. A, dann A mit neuem Schluss, B als Kontrast, A zum Abschluss (bei 32 Takten zwei Durchgänge).
 // Wiederholte Phrasen werden aus den Noten der ersten kopiert (nur der Schluss wird neu gebildet) -> erkennbare Melodie.
-function composeForm(nBars,temp,mode,mood){
-  const bl=BL(),seeds=W.seeds[meter][W.modes[mode]][W.moods[mood]];
+function composeForm(nBars,temp,mode,mA,mB,uiA,uiB){
+  let mood=mA;const bl=BL(),seeds=W.seeds[meter][W.modes[mode]][W.moods[mA]];
   const toks=[],tl=[],starts=[],total=nBars*bl;
   CUR=makeProg(mode,nBars);FINAL=total;
   // Auftakt-Takt passend zum ersten Akkord wählen: Anteil der betonten Töne, die Akkordtöne sind (und Start auf Akkordton)
@@ -164,6 +167,7 @@ function composeForm(nBars,temp,mode,mood){
   const push=t=>{starts.push(tl.length);toks.push(t);for(let k=0;k<durOf(t);k++)tl.push(t);};
   seed.forEach(push);
   const gen=end=>{while(tl.length<end)push(sample(toks,tl,end,temp,mode,mood));};
+  const bm=[];
   const copy=(src,dst,len)=>{                       // Töne aus [src,src+len) an Position dst übernehmen
     for(let i=0;i<toks.length&&tl.length<dst+len;i++){
       if(starts[i]<src)continue;const d=durOf(toks[i]),off=starts[i]-src;
@@ -172,12 +176,15 @@ function composeForm(nBars,temp,mode,mood){
   const PH=4*bl,nPh=Math.max(1,Math.floor(total/PH)),L3=3*bl,L2=2*bl;
   const plan=nPh===1?[['g']]:nPh===2?[['g'],['c',0,L3]]:nPh===4?[['g'],['c',0,L3],['g'],['c',0,L2]]:
     [['g'],['c',0,L3],['g'],['c',0,L2],['g'],['c',2,L3],['g'],['c',0,L2]];
+  const isB=i=>nPh===4?i===2:nPh===8?(i===2||i===4||i===5||i===6):false;   // Kontrast-Teile
   for(let i=0;i<nPh;i++){
     const s=i*PH,e=(i===nPh-1)?total:s+PH,p=plan[i];
+    mood=isB(i)?mB:mA;
+    for(let b=s/bl;b<e/bl;b++)bm[b]=isB(i)?uiB:uiA;
     if(p[0]==='c')copy(p[1]*PH,s,p[2]);
     gen(e);
   }
-  const out=toks;out.prog=CUR;out.cyc=CUR.cyc;return out;
+  const out=toks;out.prog=CUR;out.cyc=CUR.cyc;out.bm=bm;return out;
 }
 function extend(toks, bars, temp, mode, mood){
   toks=toks.slice();
@@ -219,13 +226,13 @@ function bestOf(gen){let b=null,bs=-9;for(let i=0;i<TRIES;i++){const t=gen();con
 
 // ---------------------------------------------------------------- Zustand
 const $=id=>document.getElementById(id);
-const MODE_LABEL=['Dur','Moll','Dorisch','Mixolydisch','Lydisch','Phrygisch','Lokrisch','Harm. Moll'];
-const MODE_HINT=['Hell und klar.','Dunkel und ernst.','Moll mit hellerer Sexte – wehmütig, aber offen.','Dur mit tiefer Septime – locker, wie Folk und Rock.','Dur mit erhöhter Quarte – schwebend, verträumt.','Moll mit kleiner Sekunde – düster, spanisch, metallisch.','Kleine Sekunde und verminderte Quinte – instabil, bedrohlich.','Moll mit erhöhter Septime – dramatisch, orientalisch.'];
+const MODE_LABEL=['Dur','Moll','Dorisch','Mixolydisch','Lydisch','Phrygisch','Lokrisch','Harm. Moll','Dur-Pentatonik','Moll-Pentatonik','Blues','Ungar. Moll','Doppel-Harmonisch','Ganzton','Japanisch','Flamenco'];
+const MODE_HINT=['Hell und klar.','Dunkel und ernst.','Moll mit hellerer Sexte – wehmütig, aber offen.','Dur mit tiefer Septime – locker, wie Folk und Rock.','Dur mit erhöhter Quarte – schwebend, verträumt.','Moll mit kleiner Sekunde – düster, spanisch, metallisch.','Kleine Sekunde und verminderte Quinte – instabil, bedrohlich.','Moll mit erhöhter Septime – dramatisch, orientalisch.','Fünf Töne ohne Halbtöne – offen, keltisch, asiatisch.','Fünf Töne in Moll – ernst, ruhig, rockig.','Moll-Pentatonik mit Blue Note – Blues.','Moll mit zwei Halbtonschritten – ungarisch, Roma, dramatisch.','Zwei übermäßige Sekunden – arabisch, byzantinisch.','Nur Ganztöne – schwebend, traumhaft, ohne Zentrum.','Hirajoshi: Fünftonleiter mit Halbtönen – japanisch, Koto.','Phrygisch mit großer Terz (Hijaz) – Flamenco, orientalisch.'];
 const MOODS=['ruhig','fröhlich','wehmütig','lebhaft','aggressiv','horror','episch','mystisch'], TEMPO=[66,88,72,104,150,58,90,68];
 // Neue Stimmungen/Tonarten sind Regelschichten über dem gelernten Modell: Das Netz komponiert in der nächstliegenden gelernten
 // Stimmung/Tonart (MM/MB), danach werden Tonleiter, Begleitung, Klang und Tempo der gewählten Stimmung angepasst.
-const MM=[0,1,2,3,3,2,0,0], MB=[0,1,2,3,4,1,1,1];
-const REMAP={5:{2:1},6:{2:1,7:6},7:{10:11}};
+const MM=[0,1,2,3,3,2,0,0], MB=[0,1,2,3,4,1,1,1,0,1,1,1,0,4,1,1];
+const REMAP={5:{2:1},6:{2:1,7:6},7:{10:11},8:{5:4,11:9},9:{2:3,8:7},10:{2:3,8:7},11:{5:6,10:11},12:{2:1,9:8},13:{7:8,9:10,11:10},14:{5:7,10:8},15:{2:1,3:4}};
 const STYLE_INST={4:'dist',5:'ghost',6:'strings',7:'box'}, STYLE_MODE={4:1,5:6,6:1,7:2}, STYLE_CYC={4:[0,5,6,0],6:[0,5,2,6]};
 const rmp=(pc,m)=>{const r=REMAP[m];return r&&r[pc]!==undefined?r[pc]:pc;};
 let mode=0, mood=1, toks=[], playing=null;
@@ -236,6 +243,7 @@ function chips(id,labels,get,set){
 }
 const upMoods=chips('moods',MOODS.map(m=>m[0].toUpperCase()+m.slice(1)),()=>mood,i=>{mood=i;$('bpm').value=TEMPO[i];$('bpm').oninput();if(i>=4){$('inst').value=STYLE_INST[i];mode=STYLE_MODE[i];}else if(['dist','ghost','strings'].includes($('inst').value))$('inst').value='guitar';});
 const upModes=chips('modes',MODE_LABEL,()=>mode,i=>{mode=i;});
+(()=>{const s=$('moodb'),o0=document.createElement('option');o0.value=-1;o0.textContent='wie Teil A';s.appendChild(o0);MOODS.forEach((m,i)=>{const o=document.createElement('option');o.value=i;o.textContent=m[0].toUpperCase()+m.slice(1);s.appendChild(o);});})();
 function refresh(){upMoods();upModes();$('hint').textContent=MODE_LABEL[mode]+': '+MODE_HINT[mode];}
 const KEYS=['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
 KEYS.forEach((k,i)=>{const o=document.createElement('option');o.value=i;o.textContent=k;$('key').appendChild(o);});
@@ -255,23 +263,28 @@ function horrorTune(nBars){
   bars[nBars-2]=[[62,BL()/2],[61,BL()/2]];bars[nBars-1]=[[60,BL()]];                           // fallender Halbton-Schluss auf den Grundton
   const out=[];bars.slice(0,nBars).forEach(b=>b.forEach(([p,d])=>out.push(tokOf(p,d))));return out;
 }
-function finalize(t){
-  if(mood===5){const nb=Math.round(t.reduce((s,x)=>s+durOf(x),0)/BL()),H=[{root:0,t:3,f:7,sym:'m'},{root:1,t:4,f:7,sym:''},{root:0,t:3,f:7,sym:'m'},{root:6,t:3,f:6,sym:'°'}];
-    CHORDS=Array.from({length:nb},(_,b)=>b===nb-1?H[0]:H[b%4]);return t;}                       // Tonleiter umbauen (Phrygisch/Lokrisch/Harm. Moll) und Begleit-Akkorde festlegen
-  const out=t.map(x=>{const p=pitchOf(x),pc=((p-60)%12+12)%12,n=rmp(pc,mode);return n===pc?x:tokOf(p+n-pc,durOf(x));});
-  out.prog=t.prog;out.cyc=t.cyc;
-  const nb=Math.round(out.reduce((s,x)=>s+durOf(x),0)/BL());
-  if(mood===5){const H=[{root:0,t:3,f:7,sym:'m'},{root:1,t:4,f:7,sym:''},{root:0,t:3,f:7,sym:'m'},{root:6,t:3,f:6,sym:'°'}];
-    CHORDS=Array.from({length:nb},(_,b)=>b===nb-1?H[0]:H[b%4]);}
-  else CHORDS=(t.prog||[]).map(ch=>{const r=rmp(ch.root%12,mode),th=rmp((ch.root+ch.t)%12,mode),fi=rmp((ch.root+7)%12,mode),
+function finalize(t){                       // Tonleiter umbauen und Akkorde/Stimmung pro Takt festlegen
+  const nb=Math.round(t.reduce((s,x)=>s+durOf(x),0)/BL());
+  BM=t.bm?t.bm.slice():Array(nb).fill(mood);
+  const H=[{root:0,t:3,f:7,sym:'m'},{root:1,t:4,f:7,sym:''},{root:0,t:3,f:7,sym:'m'},{root:6,t:3,f:6,sym:'°'}],hor=b=>b===nb-1?H[0]:H[b%4];
+  let out=t,std=[];
+  if(t.prog){
+    out=t.map(x=>{const p=pitchOf(x),pc=((p-60)%12+12)%12,n=rmp(pc,mode);return n===pc?x:tokOf(p+n-pc,durOf(x));});
+    if(mode===10)for(let i=0;i<out.length-1;i++){const a1=((pitchOf(out[i])-60)%12+12)%12,b1=((pitchOf(out[i+1])-60)%12+12)%12;   // Blue Note (b5) als Durchgang zwischen 4 und 5
+      if(durOf(out[i])<=2&&((a1===5&&b1===7)||(a1===7&&b1===5)))out[i]=tokOf(pitchOf(out[i])+(a1===5?1:-1),durOf(out[i]));}
+    out.prog=t.prog;out.cyc=t.cyc;out.bm=t.bm;
+    std=t.prog.map(ch=>{const r=rmp(ch.root%12,mode),th=rmp((ch.root+ch.t)%12,mode),fi=rmp((ch.root+7)%12,mode),
       tt=(th-r+12)%12,ff=(fi-r+12)%12;return {deg:ch.deg,root:r,t:tt,f:ff,minor:tt===3,sym:ff===6?'°':tt===3?'m':''};});
+  }
+  CHORDS=Array.from({length:nb},(_,b)=>(BM[b]===5||!std[b])?hor(b):std[b]);
   return out;
 }
 function compose(){
   stop();
   busy(()=>{
-    if(mood===5){toks=finalize(horrorTune(+$('bars').value));lastScore=null;}
-    else toks=finalize(bestOf(()=>composeForm(+$('bars').value,temp(),MB[mode],MM[mood])));
+    const mb=+$('moodb').value<0?mood:+$('moodb').value;
+    if(mood===5&&mb===5){toks=finalize(horrorTune(+$('bars').value));lastScore=null;}
+    else toks=finalize(bestOf(()=>composeForm(+$('bars').value,temp(),MB[mode],MM[mood],MM[mb],mood,mb)));
     draw();play();
   });
 }
@@ -297,8 +310,9 @@ function more(){if(!toks.length)return;if(mood===5){compose();return;}stop();bus
 let CHORDS=[];
 function accNotes(){
   if($('acc').value==='0'||!CHORDS.length)return [];
-  const sh=shift(),out=[];
+  const sh=shift(),out=[],gm=mood;
   CHORDS.forEach((ch,b)=>{
+    const mood=BM[b]!==undefined?BM[b]:gm;
     const BLn=BL(),s0=b*BLn,rpc=(((ch.root+sh)%12)+12)%12;
     const B=40+(((rpc-40)%12)+12)%12;                  // Basston mit richtiger Tonhöhenklasse im Bereich E2..D#3
     const F5=ch.f||7,c1=B+12,c2=c1+ch.t,c3=c1+F5,B5=B+F5,add=(p,s,d,w)=>out.push({p,s:s0+s,d,v:w});
@@ -332,7 +346,7 @@ function accNotes(){
       add(B,0,2,.85);add(c2,1,1,.4);add(B5,2,2,.7);add(c3,3,1,.45);add(B,4,2,.85);add(c2,5,1,.4);add(B5,6,2,.7);add(c3,7,1,.45);
     }
   });
-  if(mood===5)notes().forEach((n,i)=>{if(n.d>=4&&i%2===0)out.push({p:n.p+1,s:n.s,d:n.d,v:.28});});   // Cluster: kleine Sekunde über jedem zweiten Melodieton
+  notes().forEach((n,i)=>{if(BM[Math.floor(n.s/BL())]===5&&n.d>=4&&i%2===0)out.push({p:n.p+1,s:n.s,d:n.d,v:.28});});   // Cluster: kleine Sekunde über jedem zweiten Melodieton
   return out;
 }
 const chordNames=()=>CHORDS.map(ch=>KEYS[(((ch.root+shift())%12)+12)%12]+(ch.sym!==undefined?ch.sym:ch.minor?'m':''));
@@ -360,7 +374,7 @@ function draw(pos){
     const box=$('rollbox');if(pos*PX>box.scrollLeft+box.clientWidth*.7||pos*PX<box.scrollLeft)box.scrollLeft=pos*PX-box.clientWidth*.3;}
   if(pos===undefined&&typeof refreshSheet==='function')refreshSheet();
   if(pos===undefined)$('chords').textContent=CHORDS.length&&$('acc').value==='1'?'Akkorde: '+chordNames().join(' · '):'';
-  $('info').textContent=`${toks.length} Noten · ${Math.round(len/BL())} Takte (${METER_NAME[meter]}) · ${KEYS[(shift()+12)%12]}-${MODE_LABEL[mode]} · ${MOODS[mood]}${lastScore!==null?` · Prüfnote ${lastScore.toFixed(2)} (beste von ${TRIES})`:''}`;
+  $('info').textContent=`${toks.length} Noten · ${Math.round(len/BL())} Takte (${METER_NAME[meter]}) · ${KEYS[(shift()+12)%12]}-${MODE_LABEL[mode]} · ${MOODS[mood]}${BM.length&&BM.some(m=>m!==BM[0])?' + '+[...new Set(BM)].filter(m=>m!==BM[0]).map(m=>MOODS[m]).join('/'):''}${lastScore!==null?` · Prüfnote ${lastScore.toFixed(2)} (beste von ${TRIES})`:''}`;
 }
 
 // ---------------------------------------------------------------- Klang
@@ -420,11 +434,20 @@ function voice(ac,dest,t,dur,f,inst,vol=1){
     g.gain.exponentialRampToValueAtTime(.0008,end);o.start(t);o.stop(end);
   }
 }
+// Tempo pro Takt: Teile mit anderer Stimmung haben ihr eigenes Tempo (Verhältnis der Stimmungs-Tempi zu Teil A).
+function tempoMap(bpm){
+  const bl=BL(),e=30/bpm,r=BM.map(m=>TEMPO[m]/TEMPO[BM[0]]),acc=[0];
+  for(let b=0;b<r.length;b++)acc.push(acc[b]+bl*e/r[b]);
+  const f=s=>{if(!r.length)return s*e;const b=Math.min(Math.max(Math.floor(s/bl),0),r.length-1);return acc[b]+(s-b*bl)*e/r[b];};
+  f.inv=sec=>{if(!r.length)return sec/e;let b=0;while(b<r.length-1&&acc[b+1]<=sec)b++;return b*bl+(sec-acc[b])*r[b]/e;};
+  f.ratio=s=>r.length?r[Math.min(Math.max(Math.floor(s/bl),0),r.length-1)]:1;
+  return f;
+}
 function schedule(ac,dest,ns,t0,bpm,inst,acc){
-  const e=30/bpm;
-  for(const n of ns)voice(ac,dest,t0+n.s*e,n.d*e,440*Math.pow(2,(n.p-69)/12),inst);
-  for(const x of (acc||[]))voice(ac,dest,t0+x.s*e,x.d*e,440*Math.pow(2,(x.p-69)/12),x.i||inst,x.v*.6);
-  const l=ns[ns.length-1];return (l.s+l.d)*e;
+  const tm=tempoMap(bpm);
+  for(const n of ns)voice(ac,dest,t0+tm(n.s),tm(n.s+n.d)-tm(n.s),440*Math.pow(2,(n.p-69)/12),inst);
+  for(const x of (acc||[]))voice(ac,dest,t0+tm(x.s),tm(x.s+x.d)-tm(x.s),440*Math.pow(2,(x.p-69)/12),x.i||inst,x.v*.6);
+  const l=ns[ns.length-1];return tm(l.s+l.d);
 }
 let AC=null;
 function play(){
@@ -433,12 +456,12 @@ function play(){
   AC=AC||new (window.AudioContext||window.webkitAudioContext)();AC.resume();
   const ns=notes(),bpm=+$('bpm').value,bus=AC.createGain(),comp=AC.createDynamicsCompressor();
   bus.connect(comp);comp.connect(AC.destination);
-  const t0=AC.currentTime+.1,secs=schedule(AC,bus,ns,t0,bpm,$('inst').value,accNotes()),e=30/bpm;
+  const t0=AC.currentTime+.1,secs=schedule(AC,bus,ns,t0,bpm,$('inst').value,accNotes()),tm=tempoMap(bpm);
   playing={bus};$('play').textContent='■ Stopp';
   (function tick(){
     if(!playing||playing.bus!==bus)return;
-    const pos=(AC.currentTime-t0)/e;
-    if(pos>secs/e+.2){stop();draw();return;}
+    const pos=tm.inv(AC.currentTime-t0);
+    if(pos>tm.inv(secs)+.2){stop();draw();return;}
     draw(Math.max(pos,0));requestAnimationFrame(tick);
   })();
 }
@@ -531,18 +554,20 @@ function midi(){
   const ev=[];
   for(const n of notes()){ev.push([n.s*eighth,1,0,n.p,90]);ev.push([(n.s+n.d)*eighth,0,0,n.p,0]);}
   for(const x of accNotes()){ev.push([x.s*eighth,1,1,x.p,Math.round(x.v*80)]);ev.push([(x.s+x.d)*eighth,0,1,x.p,0]);}
+  const tmm=tempoMap(+$('bpm').value);
+  if(BM.length&&BM.some(m=>m!==BM[0]))BM.forEach((m,b)=>{if(b>0&&BM[b]!==BM[b-1])ev.push([b*BL()*eighth,2,0,Math.round(60e6/(+$('bpm').value*tmm.ratio(b*BL()))),0]);});   // Tempowechsel
   ev.sort((p,q)=>p[0]-q[0]||p[1]-q[1]);                    // gleiche Zeit: erst Ende, dann Anfang
   const ts=[[4,2,24,8],[3,2,24,8],[6,3,36,8]][meter];
   const tr=[0,255,81,3,us>>16&255,us>>8&255,us&255, 0,255,88,4,...ts, 0,0xC0,prog, 0,0xC1,prog];
   let last=0;
-  for(const [t,on,ch,p,v] of ev){tr.push(...vlq(t-last),(on?0x90:0x80)|ch,p,v);last=t;}
+  for(const [t,on,ch,p,v] of ev){if(on===2){tr.push(...vlq(t-last),255,81,3,p>>16&255,p>>8&255,p&255);last=t;continue;}tr.push(...vlq(t-last),(on?0x90:0x80)|ch,p,v);last=t;}
   tr.push(0,255,47,0);
   const L=tr.length,hd=[77,84,104,100,0,0,0,6,0,0,0,1,tpq>>8,tpq&255,77,84,114,107,L>>24&255,L>>16&255,L>>8&255,L&255];
   save('melodie.mid',new Blob([new Uint8Array([...hd,...tr])],{type:'audio/midi'}));
 }
 async function wav(){
   if(!toks.length)return;
-  const sr=44100,ns=notes(),bpm=+$('bpm').value,len=(ns[ns.length-1].s+ns[ns.length-1].d)*30/bpm+2.5;
+  const sr=44100,ns=notes(),bpm=+$('bpm').value,len=tempoMap(bpm)(ns[ns.length-1].s+ns[ns.length-1].d)+2.5;
   const oc=new OfflineAudioContext(1,Math.ceil(len*sr),sr),comp=oc.createDynamicsCompressor();comp.connect(oc.destination);
   schedule(oc,comp,ns,.05,bpm,$('inst').value,accNotes());
   const d=(await oc.startRendering()).getChannelData(0),buf=new ArrayBuffer(44+d.length*2),v=new DataView(buf);
@@ -556,6 +581,7 @@ async function wav(){
 // ---------------------------------------------------------------- UI
 $('go').onclick=compose;$('play').onclick=play;$('more').onclick=more;$('retro').onclick=retro;$('midi').onclick=()=>toks.length&&midi();$('wav').onclick=wav;
 $('key').onchange=()=>{draw();};
+$('moodb').onchange=()=>compose();
 $('meter').onchange=()=>{meter=+$('meter').value;compose();};
 $('acc').onchange=()=>{if(playing){stop();play();}draw();};
 $('inst').onchange=()=>{if(playing){stop();play();}};

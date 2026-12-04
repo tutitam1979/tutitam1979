@@ -26,7 +26,7 @@ MODES = {
     "mixolydisch": [0, 2, 4, 5, 7, 9, 10], "lydisch": [0, 2, 4, 6, 7, 9, 11],
 }
 SOURCES = ("ryansMammoth", "oneills1850", "essenFolksong", "airdsAirs", "palestrina", "monteverdi", "josquin",
-           "trecento", "ciconia", "johnson_j_r", "schumann_robert", "schumann_clara")
+           "trecento", "ciconia", "johnson_j_r", "schumann_robert", "schumann_clara", "nottingham-dataset", "miscFolk")
 THR = {"bach": 0.90, "palestrina": 0.95, "monteverdi": 0.95, "josquin": 0.95, "trecento": 0.95}
 
 
@@ -132,7 +132,7 @@ def finish(notes, src, thr, BL=8, meter_id=0):
     return dict(src=src, mode=mode, notes=notes, bl=BL, meter=meter_id)
 
 
-def process(score, src):
+def process(score, src, fname=''):
     """-> Liste von Melodien (leer, wenn nichts passt)."""
     parts = list(score.parts) if hasattr(score, "parts") and len(score.parts) else [score]
     if len(parts) > 1:
@@ -182,6 +182,7 @@ def process(score, src):
         for ch in chunks:
             r = finish(ch, src, thr, BL, meter_id)
             if r:
+                r['file'] = fname
                 out.append(r)
             else:
                 why = "tonleiter"
@@ -212,7 +213,7 @@ def main():
                     s_ = s_.expandRepeats()
                 except Exception:
                     pass
-                r, why = process(s_, src)
+                r, why = process(s_, src, os.path.basename(p))
                 out += r
                 if not r:
                     fail[why] += 1
