@@ -59,6 +59,8 @@ canvas{display:block}
     <select id="acc"><option value="1">Fingerstyle</option><option value="0">Nur Melodie</option></select></label>
   <label>Stimmung Kontrast-Teil (B)
     <select id="moodb"></select></label>
+  <label>Rhythmus
+    <select id="swing"><option value="0">gerade</option><option value="0.2">Swing leicht</option><option value="0.33">Swing (Triolen)</option></select></label>
   <label id="stylel" hidden>Stil
     <select id="style"></select></label>
   <label>Taktart
@@ -89,6 +91,9 @@ const NCF = W.NCF||0;
 const NST = W.NST||0;
 const IN = N*D + LAGS.length*D + 5*DC + NCF + (NST?DC:0);
 let style=0;
+// Regionale Stile ohne eigene Trainingsdaten (8-11): Regeln für Tonleiter, Tempo, Begleitung; die Melodie kommt vom nächstverwandten gelernten Stil.
+const REG={8:{n:'Slawisch',m:3,mode:7,bpm:116,inst:'guitar'},9:{n:'Amerikanisch',m:1,mode:8,bpm:108,inst:'guitar'},10:{n:'Südamerikanisch',m:0,mode:3,bpm:100,inst:'guitar'},11:{n:'Afrikanisch',m:0,mode:9,bpm:112,inst:'box'}};
+const mstyle=()=>REG[style]?REG[style].m:style;
 let BM=[];
 let meter=0;                                   // 0 = 4/4, 1 = 3/4, 2 = 6/8
 const BLS=W.BLS||[8,6,6], BL=()=>BLS[meter], METER_NAME=['4/4','3/4','6/8'];
@@ -107,7 +112,7 @@ function forward(ctx, lb, c, cf){            // ctx: N Tokens, lb: Gedächtnis-T
   for(let i=0;i<LAGS.length;i++)put(P.E,lb[i],D);
   put(P.Em,c[0],DC);put(P.Eo,c[1],DC);put(P.Ep,c[2],DC);put(P.Eb,c[3],DC);put(P.Et,c[4]||0,DC);
   if(NCF&&cf)for(let k=0;k<NCF;k++)x[o+k]=cf[k];
-  o+=NCF;if(NST)put(P.Es,style,DC);
+  o+=NCF;if(NST)put(P.Es,mstyle(),DC);
   const h=Float32Array.from(P.b1);
   for(let i=0;i<IN;i++){const xi=x[i];if(xi===0)continue;const r=i*H;for(let j=0;j<H;j++)h[j]+=xi*P.W1[r+j];}
   for(let j=0;j<H;j++)h[j]=Math.tanh(h[j]);
@@ -161,7 +166,7 @@ function sample(toks, tl, total, temp, mode, mood){
 function composeForm(nBars,temp,mode,mA,mB,uiA,uiB){
   let mood=mA;const bl=BL();
   const sd=(st)=>NST?W.seeds[st][meter][W.modes[mode]][W.moods[mA]]:W.seeds[meter][W.modes[mode]][W.moods[mA]];
-  const seeds=NST?[style,0,3,1,2,4,5,6,7].map(sd).find(s=>s.length)||[]:sd(0);
+  const seeds=NST?[mstyle(),0,3,1,2,4,5,6,7].map(sd).find(s=>s.length)||[]:sd(0);
   const toks=[],tl=[],starts=[],total=nBars*bl;
   CUR=makeProg(mode,nBars);FINAL=total;
   // Auftakt-Takt passend zum ersten Akkord wählen: Anteil der betonten Töne, die Akkordtöne sind (und Start auf Akkordton)
@@ -323,6 +328,12 @@ function accNotes(){
     const BLn=BL(),s0=b*BLn,rpc=(((ch.root+sh)%12)+12)%12;
     const B=40+(((rpc-40)%12)+12)%12;                  // Basston mit richtiger Tonhöhenklasse im Bereich E2..D#3
     const F5=ch.f||7,c1=B+12,c2=c1+ch.t,c3=c1+F5,B5=B+F5,add=(p,s,d,w)=>out.push({p,s:s0+s,d,v:w});
+    if(style>=8&&mood<4){const six=BLn===6,ch2=(s,d,w)=>{add(c2,s,d,w);add(c3,s,d,w);};
+      if(style===8){if(six){add(B,0,2,.9);ch2(2,1,.5);ch2(4,1,.5);}else{add(B,0,2,.9);ch2(2,2,.5);add(B5,4,2,.8);ch2(6,2,.5);}}                    // Oom-pah
+      else if(style===9){if(six){add(B,0,3,.85);ch2(3,3,.5);}else{add(B,0,2,.9);ch2(2,2,.5);add(B5,4,2,.8);ch2(6,2,.5);add(c3+12,7,1,.25);}}          // Boom-chick
+      else if(style===10){if(six){add(B,0,3,.9);ch2(2,1,.45);add(B5,3,3,.8);ch2(5,1,.45);}else{add(B,0,3,.9);ch2(1,1,.4);ch2(2,1,.4);add(B5,3,3,.8);ch2(5,1,.45);add(B,6,2,.85);ch2(7,1,.4);}}   // Samba/Bossa (3+3+2)
+      else{const hits=six?[0,3]:[0,3,6];hits.forEach((s,k)=>{add(k%2?B5:B,s,3,.85);out.push({p:B,s:s0+s,d:1,v:.9,i:'thump'});});if(!six)out.push({p:B,s:s0+7,d:1,v:.5,i:'thump'});add(c1,0,BLn,.2);}   // Ostinato 3+3+2 mit Trommel
+      return;}
     if(BLn===6){                                       // Dreiertakt (3/4 und 6/8): 6 Achtel pro Takt
       if(mood===4){for(let k=0;k<6;k++)add(B,k,1,k%3===0?.95:.7);[0,3].forEach(s=>{add(B5,s,2,.55);add(B+12,s,2,.55);});}
       else if(mood===5){add(B,0,6,.8);add(c1+6,0,6,.22);[0,1,3,4].forEach((s,k)=>out.push({p:B,s:s0+s,d:1,v:k%2?.55:.9,i:'thump'}));if(b%4===3)out.push({p:B+37,s:s0+4,d:2,v:.4});}
@@ -445,7 +456,8 @@ function voice(ac,dest,t,dur,f,inst,vol=1){
 function tempoMap(bpm){
   const bl=BL(),e=30/bpm,r=BM.map(m=>TEMPO[m]/TEMPO[BM[0]]),acc=[0];
   for(let b=0;b<r.length;b++)acc.push(acc[b]+bl*e/r[b]);
-  const f=s=>{if(!r.length)return s*e;const b=Math.min(Math.max(Math.floor(s/bl),0),r.length-1);return acc[b]+(s-b*bl)*e/r[b];};
+  const sw=+($('swing')?$('swing').value:0),sx=s=>{const i=Math.floor(s+1e-9);return (i%2===1?i+sw:i)+(s-i);};
+  const f=s0=>{const s=sx(s0);if(!r.length)return s*e;const b=Math.min(Math.max(Math.floor(s/bl),0),r.length-1);return acc[b]+(s-b*bl)*e/r[b];};
   f.inv=sec=>{if(!r.length)return sec/e;let b=0;while(b<r.length-1&&acc[b+1]<=sec)b++;return b*bl+(sec-acc[b])*r[b]/e;};
   f.ratio=s=>r.length?r[Math.min(Math.max(Math.floor(s/bl),0),r.length-1)]:1;
   return f;
@@ -589,7 +601,8 @@ async function wav(){
 $('go').onclick=compose;$('play').onclick=play;$('more').onclick=more;$('retro').onclick=retro;$('midi').onclick=()=>toks.length&&midi();$('wav').onclick=wav;
 $('key').onchange=()=>{draw();};
 if(NST){$('stylel').hidden=false;W.styles.forEach((s,i)=>{const o=document.createElement('option');o.value=i;o.textContent=s[0].toUpperCase()+s.slice(1);$('style').appendChild(o);});}
-$('style').onchange=()=>{style=+$('style').value;compose();};
+if(NST)Object.keys(REG).forEach(k=>{const o=document.createElement('option');o.value=k;o.textContent=REG[k].n;$('style').appendChild(o);});
+$('style').onchange=()=>{style=+$('style').value;const r=REG[style];if(r){mode=r.mode;$('bpm').value=r.bpm;$('bpm').oninput();$('inst').value=r.inst;if(typeof upModes==='function')upModes();}compose();};
 $('moodb').onchange=()=>compose();
 $('meter').onchange=()=>{meter=+$('meter').value;compose();};
 $('acc').onchange=()=>{if(playing){stop();play();}draw();};
