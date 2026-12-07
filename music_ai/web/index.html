@@ -125,6 +125,7 @@ const GEN=[{n:'– ohne –'},
 {n:'Barock',mode:1,bpm:92,inst:'synth',mood:1,cyc:[0,3,4,0],p:'b0:1:.85 f1:1:.6 b2:1:.8 f3:1:.6 b4:1:.85 f5:1:.6 b6:1:.8 f7:1:.6'},
 {n:'Bossa Nova',mode:0,bpm:118,inst:'guitar',mood:0,cyc:[1,4,0,0],p:'b0:3:.85 f3:3:.7 b6:2:.8 c1:1:.4 c2:1:.4 c4:1:.4 c5:1:.4 c7:1:.4',d:'h0:1:.2 h2:1:.2 h4:1:.2 h6:1:.2 k0:1:.5 k3:1:.4 s2:1:.25 s5:1:.25'},
 {n:'Reggaeton',mode:1,bpm:95,inst:'synth',mood:3,cyc:[0,5,6,0],p:'b0:3:.95 b3:1:.8 b4:3:.95 b7:1:.8',d:'k0:1:.95 k2:1:.95 k4:1:.95 k6:1:.95 s3:1:.85 s7:1:.85 h1:1:.3 h5:1:.3'},
+{n:'Orientalisch',mode:12,bpm:100,inst:'flute',mood:2,cyc:[0,0,1,0],p:'p0:8:.3 b0:2:.85 b3:1:.6 b4:2:.85 c6:1:.4',d:'k0:1:.95 s2:1:.6 s3:1:.6 k4:1:.9 s6:1:.6 h1:1:.2 h5:1:.2'},
 {n:'Marsch',mode:0,bpm:112,inst:'synth',mood:3,cyc:[0,3,4,0],p:'b0:2:.9 c2:2:.55 f4:2:.85 c6:2:.55',d:'k0:1:.9 k4:1:.9 s2:1:.8 s3:1:.5 s6:1:.8 s7:1:.5'}];
 let genre=0;
 function parsePat(s,six){const out=[];(s||'').split(' ').forEach(t=>{const m=t.match(/^([a-zA-Z])(\*|[0-9.]+)(?::([0-9.]+))?(?::([0-9.]+))?$/);if(!m)return;
