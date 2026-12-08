@@ -128,7 +128,6 @@ const GEN=[{n:'– ohne –'},
 {n:'Bossa Nova',sev:1,mode:0,bpm:118,inst:'guitar',mood:0,cyc:[1,4,0,0],p:'b0:3:.85 f3:3:.7 b6:2:.8 c1:1:.4 c2:1:.4 c4:1:.4 c5:1:.4 c7:1:.4',d:'h0:1:.2 h2:1:.2 h4:1:.2 h6:1:.2 k0:1:.5 k3:1:.4 s2:1:.25 s5:1:.25'},
 {n:'Reggaeton',mode:1,bpm:95,inst:'synth',mood:3,cyc:[0,5,6,0],p:'b0:3:.95 b3:1:.8 b4:3:.95 b7:1:.8',d:'k0:1:.95 k2:1:.95 k4:1:.95 k6:1:.95 s3:1:.85 s7:1:.85 h1:1:.3 h5:1:.3'},
 {n:'Orientalisch',mode:12,bpm:100,inst:'flute',mood:2,cyc:[0,0,1,0],p:'p0:8:.3 b0:2:.85 b3:1:.6 b4:2:.85 c6:1:.4',d:'k0:1:.95 s2:1:.6 s3:1:.6 k4:1:.9 s6:1:.6 h1:1:.2 h5:1:.2'},
-{n:'Arabisch (Maqam)',mode:17,bpm:96,inst:'flute',mood:2,cyc:[0,0,3,0],p:'p0:8:.28 b0:2:.85 b4:2:.8 c6:1:.35',d:'k0:1:.95 s2:1:.6 s3:1:.6 k4:1:.9 s6:1:.6 h1:1:.2 h5:1:.2'},
 {n:'Marsch',mode:0,bpm:112,inst:'synth',mood:3,cyc:[0,3,4,0],p:'b0:2:.9 c2:2:.55 f4:2:.85 c6:2:.55',d:'k0:1:.9 k4:1:.9 s2:1:.8 s3:1:.5 s6:1:.8 s7:1:.5'}];
 let genre=0;
 function parsePat(s,six){const out=[];(s||'').split(' ').forEach(t=>{const m=t.match(/^([a-zA-Z])(\*|[0-9.]+)(?::([0-9.]+))?(?::([0-9.]+))?$/);if(!m)return;
@@ -289,15 +288,12 @@ function bestOf(gen){let b=null,bs=-9;for(let i=0;i<TRIES;i++){const t=gen();con
 
 // ---------------------------------------------------------------- Zustand
 const $=id=>document.getElementById(id);
-const MODE_LABEL=['Dur','Moll','Dorisch','Mixolydisch','Lydisch','Phrygisch','Lokrisch','Harm. Moll','Dur-Pentatonik','Moll-Pentatonik','Blues','Ungar. Moll','Doppel-Harmonisch','Ganzton','Japanisch','Flamenco','Rast (Vierteltöne)','Bayati (Vierteltöne)'];
-const MODE_HINT=['Hell und klar.','Dunkel und ernst.','Moll mit hellerer Sexte – wehmütig, aber offen.','Dur mit tiefer Septime – locker, wie Folk und Rock.','Dur mit erhöhter Quarte – schwebend, verträumt.','Moll mit kleiner Sekunde – düster, spanisch, metallisch.','Kleine Sekunde und verminderte Quinte – instabil, bedrohlich.','Moll mit erhöhter Septime – dramatisch, orientalisch.','Fünf Töne ohne Halbtöne – offen, keltisch, asiatisch.','Fünf Töne in Moll – ernst, ruhig, rockig.','Moll-Pentatonik mit Blue Note – Blues.','Moll mit zwei Halbtonschritten – ungarisch, Roma, dramatisch.','Zwei übermäßige Sekunden – arabisch, byzantinisch.','Nur Ganztöne – schwebend, traumhaft, ohne Zentrum.','Hirajoshi: Fünftonleiter mit Halbtönen – japanisch, Koto.','Phrygisch mit großer Terz (Hijaz) – Flamenco, orientalisch.','Arabisches Rast: Dur mit „neutraler“ Terz und Septime (Viertelton unter Dur). Klingt am besten mit Flöte.','Arabisches Bayati: Moll mit Viertelton-tiefer zweiter Stufe – typisch für Gesang und Flöte im Orient.'];
+const MODE_LABEL=['Dur','Moll','Dorisch','Mixolydisch','Lydisch','Phrygisch','Lokrisch','Harm. Moll','Dur-Pentatonik','Moll-Pentatonik','Blues','Ungar. Moll','Doppel-Harmonisch','Ganzton','Japanisch','Flamenco'];
+const MODE_HINT=['Hell und klar.','Dunkel und ernst.','Moll mit hellerer Sexte – wehmütig, aber offen.','Dur mit tiefer Septime – locker, wie Folk und Rock.','Dur mit erhöhter Quarte – schwebend, verträumt.','Moll mit kleiner Sekunde – düster, spanisch, metallisch.','Kleine Sekunde und verminderte Quinte – instabil, bedrohlich.','Moll mit erhöhter Septime – dramatisch, orientalisch.','Fünf Töne ohne Halbtöne – offen, keltisch, asiatisch.','Fünf Töne in Moll – ernst, ruhig, rockig.','Moll-Pentatonik mit Blue Note – Blues.','Moll mit zwei Halbtonschritten – ungarisch, Roma, dramatisch.','Zwei übermäßige Sekunden – arabisch, byzantinisch.','Nur Ganztöne – schwebend, traumhaft, ohne Zentrum.','Hirajoshi: Fünftonleiter mit Halbtönen – japanisch, Koto.','Phrygisch mit großer Terz (Hijaz) – Flamenco, orientalisch.'];
 const MOODS=['ruhig','fröhlich','wehmütig','lebhaft','aggressiv','horror','episch','mystisch'], TEMPO=[66,88,72,104,150,58,90,68];
 // Neue Stimmungen/Tonarten sind Regelschichten über dem gelernten Modell: Das Netz komponiert in der nächstliegenden gelernten
 // Stimmung/Tonart (MM/MB), danach werden Tonleiter, Begleitung, Klang und Tempo der gewählten Stimmung angepasst.
-const MM=[0,1,2,3,3,2,0,0], MB=[0,1,2,3,4,1,1,1,0,1,1,1,0,4,1,1,0,1];
-// Vierteltöne (Maqam): Verstimmung in Cent je Tonstufe (Halbtöne über dem Grundton); wirkt in Wiedergabe/WAV, in MIDI per Pitch-Bend auf der Melodie.
-const MICRO={16:{4:-50,11:-50},17:{2:-50}};
-const centsOf=p=>{const m=MICRO[mode];return m?(m[(((p-60-shift())%12)+12)%12]||0):0;};
+const MM=[0,1,2,3,3,2,0,0], MB=[0,1,2,3,4,1,1,1,0,1,1,1,0,4,1,1];
 const REMAP={5:{2:1},6:{2:1,7:6},7:{10:11},8:{5:4,11:9},9:{2:3,8:7},10:{2:3,8:7},11:{5:6,10:11},12:{2:1,9:8},13:{7:8,9:10,11:10},14:{5:7,10:8},15:{2:1,3:4}};
 const STYLE_INST={4:'dist',5:'ghost',6:'strings',7:'box'}, STYLE_MODE={4:1,5:6,6:1,7:2}, STYLE_CYC={4:[0,5,6,0],6:[0,5,2,6]};
 const rmp=(pc,m)=>{const r=REMAP[m];return r&&r[pc]!==undefined?r[pc]:pc;};
@@ -554,8 +550,8 @@ function tempoMap(bpm){
 }
 function schedule(ac,dest,ns,t0,bpm,inst,acc){
   const tm=tempoMap(bpm);
-  for(const n of ns)voice(ac,dest,t0+tm(n.s),tm(n.s+n.d)-tm(n.s),440*Math.pow(2,(n.p+centsOf(n.p)/100-69)/12),inst);
-  for(const x of (acc||[]))voice(ac,dest,t0+tm(x.s),tm(x.s+x.d)-tm(x.s),440*Math.pow(2,(x.p+(x.i?0:centsOf(x.p))/100-69)/12),x.i||inst,x.v*.6);
+  for(const n of ns)voice(ac,dest,t0+tm(n.s),tm(n.s+n.d)-tm(n.s),440*Math.pow(2,(n.p-69)/12),inst);
+  for(const x of (acc||[]))voice(ac,dest,t0+tm(x.s),tm(x.s+x.d)-tm(x.s),440*Math.pow(2,(x.p-69)/12),x.i||inst,x.v*.6);
   const l=ns[ns.length-1];return tm(l.s+l.d);
 }
 let AC=null;
@@ -661,15 +657,15 @@ function vlq(n){const b=[n&127];while((n>>=7)>0)b.unshift((n&127)|128);return b;
 function midi(){
   const prog={guitar:25,dist:30,strings:48,ghost:53,piano:0,flute:73,box:10}[$('inst').value],tpq=480,eighth=tpq/2,us=Math.round(60e6/+$('bpm').value);
   const ev=[];
-  for(const n of notes()){const c=centsOf(n.p);if(MICRO[mode])ev.push([n.s*eighth,3,0,8192+Math.round(c/200*8192),0]);ev.push([n.s*eighth,1,0,n.p,90]);ev.push([(n.s+n.d)*eighth,0,0,n.p,0]);}
+  for(const n of notes()){ev.push([n.s*eighth,1,0,n.p,90]);ev.push([(n.s+n.d)*eighth,0,0,n.p,0]);}
   for(const x of accNotes()){ev.push([x.s*eighth,1,1,x.p,Math.round(x.v*80)]);ev.push([(x.s+x.d)*eighth,0,1,x.p,0]);}
   const tmm=tempoMap(+$('bpm').value);
   if(BM.length&&BM.some(m=>m!==BM[0]))BM.forEach((m,b)=>{if(b>0&&BM[b]!==BM[b-1])ev.push([b*BL()*eighth,2,0,Math.round(60e6/(+$('bpm').value*tmm.ratio(b*BL()))),0]);});   // Tempowechsel
-  const ok=x=>x===3?.5:x===2?.2:x;ev.sort((p,q)=>p[0]-q[0]||ok(p[1])-ok(q[1]));                    // gleiche Zeit: erst Ende, dann Anfang
+  ev.sort((p,q)=>p[0]-q[0]||p[1]-q[1]);                    // gleiche Zeit: erst Ende, dann Anfang
   const ts=[[4,2,24,8],[3,2,24,8],[6,3,36,8]][meter];
   const tr=[0,255,81,3,us>>16&255,us>>8&255,us&255, 0,255,88,4,...ts, 0,0xC0,prog, 0,0xC1,prog];
   let last=0;
-  for(const [t,on,ch,p,v] of ev){if(on===2){tr.push(...vlq(t-last),255,81,3,p>>16&255,p>>8&255,p&255);last=t;continue;}if(on===3){tr.push(...vlq(t-last),0xE0|ch,p&127,p>>7&127);last=t;continue;}tr.push(...vlq(t-last),(on?0x90:0x80)|ch,p,v);last=t;}
+  for(const [t,on,ch,p,v] of ev){if(on===2){tr.push(...vlq(t-last),255,81,3,p>>16&255,p>>8&255,p&255);last=t;continue;}tr.push(...vlq(t-last),(on?0x90:0x80)|ch,p,v);last=t;}
   tr.push(0,255,47,0);
   const L=tr.length,hd=[77,84,104,100,0,0,0,6,0,0,0,1,tpq>>8,tpq&255,77,84,114,107,L>>24&255,L>>16&255,L>>8&255,L&255];
   save('melodie.mid',new Blob([new Uint8Array([...hd,...tr])],{type:'audio/midi'}));
