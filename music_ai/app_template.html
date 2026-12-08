@@ -170,8 +170,20 @@ function triadsOf(m){const sc=SCALES[m],o=[];for(let d=0;d<7;d++){const r=sc[d],
   if(f-r!==7)continue;o.push({deg:d,root:r,t:t-r,minor:t-r===3});}return o;}
 
 // Akkordfolge zuerst, Melodie danach: auf betonten Zeiten werden Akkordtöne bevorzugt.
-const CYC=[[[0,4,5,3],[0,5,3,4],[0,3,4,0],[0,3,0,4]],[[0,5,2,6],[0,6,5,4],[0,3,6,2],[0,5,3,6]],[[0,3,0,6],[0,6,3,0],[0,3,6,0]],
-  [[0,6,3,0],[0,3,6,0],[0,3,0,6]],[[0,1,0,4],[0,1,4,0],[0,4,1,0]]];
+const CYC=[[[0,4,5,3],[0,5,3,4],[0,3,4,0],[0,3,0,4],[0,5,1,4],[0,3,5,4],[0,2,3,4],[0,4,3,0],[0,1,4,0],[0,5,3,0],[0,3,1,4],[0,2,5,4],[0,4,5,0],[0,3,4,3],[0,5,4,3],[0,1,5,4]],
+  [[0,5,2,6],[0,6,5,4],[0,3,6,2],[0,5,3,6],[0,6,3,4],[0,3,5,6],[0,2,6,5],[0,5,6,4],[0,3,4,0],[0,6,2,5],[0,5,6,0],[0,3,2,6],[0,4,5,3],[0,6,5,3]],
+  [[0,3,0,6],[0,6,3,0],[0,3,6,0],[0,6,0,3],[0,3,6,3],[0,1,3,0],[0,6,5,3]],
+  [[0,6,3,0],[0,3,6,0],[0,3,0,6],[0,6,0,3],[0,3,5,6],[0,5,3,6]],[[0,1,0,4],[0,1,4,0],[0,4,1,0],[0,4,0,1],[0,1,4,1]]];
+// Je Liedteil (Strophe/Refrain/Bridge) eine eigene Akkordfolge: gleiche Teile gleich, verschiedene Teile verschieden.
+function makeProgSong(m,nBars,bl,secOf){
+  const CH=triadsOf(m),by=d=>CH.find(c=>c.deg===d),opts=CYC[m].filter(c=>c.every(by)),pick={};
+  const base=(genre&&GEN[genre].cyc&&GEN[genre].cyc.every(by))?GEN[genre].cyc:null;
+  const used=[];const choose=sc=>{if(pick[sc])return pick[sc];
+    let c=(sc==='S'&&base)?base:null;if(!c){const fr=opts.filter(o=>!used.includes(o.join()));c=(fr.length?fr:opts)[Math.floor(Math.random()*(fr.length?fr.length:opts.length))];}
+    used.push(c.join());return pick[sc]=c;};
+  const pr=[];for(let b=0;b<nBars;b++){const sc=secOf(b),c=choose(sc),s0=Math.floor(b/4)*4;pr.push(by(c[(b-s0)%4]));}
+  pr[nBars-1]=by(0);if(nBars>2)pr[nBars-2]=by(by(4)?4:3);pr.cyc=pick.S||opts[0];return pr;
+}
 function makeProg(m,nBars,cyc){
   const CH=triadsOf(m),by=d=>CH.find(c=>c.deg===d);
   if(!cyc&&genre&&GEN[genre].cyc&&GEN[genre].cyc.every(by))cyc=GEN[genre].cyc;
@@ -210,7 +222,7 @@ function sample(toks, tl, total, temp, mode, mood){
 function composeForm(nBars,temp,mode,mA,mB,uiA,uiB){
   let mood=mA;const bl=BL();
   const sd=(st)=>NST?W.seeds[st][meter][W.modes[mode]][W.moods[mA]]:W.seeds[meter][W.modes[mode]][W.moods[mA]];
-  const seeds=NST?[mstyle(),0,3,1,2,4,5,6,7].map(sd).find(s=>s.length)||[]:sd(0);
+  const own=NST?sd(mstyle()):[],seeds=NST?(own.length>=8&&mstyle()?own:[0,1,2,3,4,5,6,7].flatMap(sd)):sd(0);   // 'allgemein' (und dünne Stile): Anfänge aus allen Stilen
   const toks=[],tl=[],starts=[],total=nBars*bl;
   CUR=makeProg(mode,nBars);FINAL=total;
   // Auftakt-Takt passend zum ersten Akkord wählen: Anteil der betonten Töne, die Akkordtöne sind (und Start auf Akkordton)
@@ -218,7 +230,7 @@ function composeForm(nBars,temp,mode,mA,mB,uiA,uiB){
   const fit=s=>{let c=0,h=0,n=0;for(const t of s){if(c%(bl/2)===0){n++;if(cs0.includes(((pitchOf(t)-60)%12+12)%12))h++;}c+=durOf(t);}
     let rp=0;for(let i=1;i<s.length;i++)if(pitchOf(s[i])===pitchOf(s[i-1]))rp++;
     const dist=new Set(s.map(pitchOf)).size;
-    return (n?h/n:0)+(cs0.includes(((pitchOf(s[0])-60)%12+12)%12)?.5:0)-.6*rp+.15*Math.min(dist,4)+Math.random()*.25;};
+    return (n?h/n:0)+(cs0.includes(((pitchOf(s[0])-60)%12+12)%12)?.5:0)-.6*rp+.15*Math.min(dist,4)+Math.random()*.6;};
   const seed=seeds.map(s=>[fit(s),s]).sort((p,q)=>q[0]-p[0])[0][1];
   const push=t=>{starts.push(tl.length);toks.push(t);for(let k=0;k<durOf(t);k++)tl.push(t);};
   seed.forEach(push);
@@ -236,6 +248,7 @@ function composeForm(nBars,temp,mode,mA,mB,uiA,uiB){
   // Liedform: Strophe, Refrain (Hook, später wörtlich wiederholt), Bridge (Kontrast), Schluss-Refrain
   const SP={2:'SR',4:'SRBR',8:'SSRRBBRR'}[nPh],SPLAN={2:[['g'],['g']],4:[['g'],['g'],['g'],['c',1,L3]],
     8:[['g'],['c',0,L3],['g'],['c',2,L3],['g'],['c',4,L3],['c',2,PH],['c',3,L3]]}[nPh];
+  if(song){CUR=makeProgSong(mode,nBars,bl,b=>SP[Math.floor(b*bl/PH)]);FINAL=total;}
   const mBs=(uiB===uiA&&song)?(uiA+2)%4:uiB,mBm=(uiB===uiA&&song)?MM[mBs]:mB;     // Bridge ohne gewählte B-Stimmung: Kontraststimmung
   const isB=i=>song?SP[i]==='B':nPh===4?i===2:nPh===8?(i===2||i===4||i===5||i===6):false;   // Kontrast-Teile
   const sec=[];
@@ -246,7 +259,11 @@ function composeForm(nBars,temp,mode,mA,mB,uiA,uiB){
     if(p[0]==='c')copy(p[1]*PH,s,p[2]);
     gen(e);
   }
-  const out=toks;out.prog=CUR;out.cyc=CUR.cyc;out.bm=bm;out.sec=song?sec:[];return out;
+  const out=toks;out.prog=CUR;out.cyc=CUR.cyc;out.bm=bm;out.sec=song?sec:[];
+  {const ps=out.map(pitchOf),r=Math.random(),mn=Math.min(...ps),mx=Math.max(...ps);          // zufällige Tonlage: gelegentlich eine Oktave tiefer/höher
+   const sh=r<.25&&mn-12>=LOW?-12:r>.8&&mx+12<=LOW+36?12:0;
+   if(sh)for(let i=0;i<out.length;i++)out[i]+=sh*DURS.length;}
+  return out;
 }
 function extend(toks, bars, temp, mode, mood){
   toks=toks.slice();
@@ -284,7 +301,12 @@ function scoreTune(t){
     +0.3*(1-rhy)+(endOk?0:0.2)+(vari<5?0.1:0)+0.15*Math.max(0,0.2-rep)/0.2);
 }
 const TRIES=5; let lastScore=null;
-function bestOf(gen){let b=null,bs=-9;for(let i=0;i<TRIES;i++){const t=gen();const s=scoreTune(t);if(s>bs){bs=s;b=t;}}lastScore=bs;return b;}
+let PREV=[];                                    // Merkmale der letzten Stücke: Neuheit wird belohnt
+const sigOf=t=>{const ds=t.slice(0,10).map(durOf).join(''),ps=t.map(pitchOf);return {rh:ds,st:pitchOf(t[0]),cyc:(t.prog&&t.prog.cyc||[]).join(''),med:ps.slice().sort((x,y)=>x-y)[ps.length>>1]};};
+function bestOf(gen){let b=null,bs=-9,bt=-9;for(let i=0;i<TRIES;i++){const t=gen();const s=scoreTune(t);
+    const g=sigOf(t);let pen=0;for(const p of PREV){if(p.rh===g.rh)pen+=.12;if(p.cyc===g.cyc)pen+=.06;if(p.st===g.st)pen+=.04;if(Math.abs(p.med-g.med)<=1)pen+=.03;}
+    const v=s-Math.min(pen,.4)+Math.random()*.08;if(v>bt){bt=v;bs=s;b=t;}}
+  PREV.push(sigOf(b));if(PREV.length>4)PREV.shift();lastScore=bs;return b;}
 
 // ---------------------------------------------------------------- Zustand
 const $=id=>document.getElementById(id);
