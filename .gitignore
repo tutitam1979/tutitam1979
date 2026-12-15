@@ -1,1 +1,3 @@
 music_ai/data/extra_tunes.json
+music_ai/build/weights_v8.*
+music_ai/build/ckpt_*.npz
